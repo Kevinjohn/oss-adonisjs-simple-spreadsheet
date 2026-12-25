@@ -1,0 +1,552 @@
+import { InvalidArgumentsException } from '@adonisjs/core/exceptions'
+import { assertValidDelimiter, parseCsvChunks, resolveSpreadsheetLimits } from './csv_parser.ts'
+import { formatCsvRow } from './csv_writer.ts'
+import {
+  E_SPREADSHEET_FORMULA,
+  E_SPREADSHEET_HEADERS,
+  E_SPREADSHEET_ROW_VALIDATION,
+  E_SPREADSHEET_VALIDATION,
+} from './errors.ts'
+import { applyFormulaHandling, assertValidFormulaHandling } from './formula_protection.ts'
+import { normalizeHeader } from './reader.ts'
+import { normalizeCsvSource, openCsvSourceChunks } from './source.ts'
+import type {
+  ClassifyDecision,
+  ColumnDefinition,
+  CsvSourceInput,
+  CsvTemplateFile,
+  FormulaHandling,
+  ImporterApplyResult,
+  ImporterBaseOptions,
+  ImporterDefinition,
+  ImporterPreview,
+  ImporterPreviewRow,
+  MappedHeaders,
+} from './types.ts'
+
+function buildAliasIndex<TColumns extends Record<string, ColumnDefinition>>(
+  schema: TColumns
+): Map<string, Extract<keyof TColumns, string>> {
+  type ColumnKey = Extract<keyof TColumns, string>
+  const entries = Object.entries(schema) as Array<[ColumnKey, ColumnDefinition]>
+  if (entries.length === 0) {
+    throw new InvalidArgumentsException(
+      'Invalid columns: importer must declare at least one column.'
+    )
+  }
+
+  const aliasToCanonical = new Map<string, ColumnKey>()
+  const register = (raw: string, canonical: ColumnKey) => {
+    const normalized = normalizeHeader(raw)
+    if (!normalized) {
+      throw new InvalidArgumentsException(
+        `Invalid column alias "${raw}" for column "${canonical}": header name cannot be blank.`
+      )
+    }
+    const existing = aliasToCanonical.get(normalized)
+    if (existing !== undefined && existing !== canonical) {
+      throw new InvalidArgumentsException(
+        `Header alias "${raw}" (normalised to "${normalized}") collides between columns "${existing}" and "${canonical}".`
+      )
+    }
+    aliasToCanonical.set(normalized, canonical)
+  }
+
+  for (const [key, def] of entries) {
+    if (def.formulaHandling !== undefined) {
+      assertValidFormulaHandling(def.formulaHandling, `columns.${key}.formulaHandling`)
+    }
+    register(key, key)
+    for (const alias of def.aliases ?? []) {
+      register(alias, key)
+    }
+  }
+  return aliasToCanonical
+}
+
+/**
+ * Resolves raw CSV headers against declarative column definitions and aliases.
+ * Throws `E_SPREADSHEET_HEADERS` on duplicate mapped columns, missing required columns, or when
+ * none of the declared columns appear in the header row. Pure.
+ *
+ * @example
+ * ```ts
+ * import { mapHeaders } from '@kevinjohn/adonisjs-simple-spreadsheet'
+ *
+ * const mapped = mapHeaders(
+ *   { name: { required: true, aliases: ['Company Name'] } },
+ *   ['Company Name', 'Notes']
+ * )
+ * // { columns: { name: 0 }, ignoredHeaders: ['Notes'] }
+ * ```
+ */
+export function mapHeaders<TColumns extends Record<string, ColumnDefinition>>(
+  schema: TColumns,
+  headers: readonly string[]
+): MappedHeaders<Extract<keyof TColumns, string>> {
+  type ColumnKey = Extract<keyof TColumns, string>
+  const aliasToCanonical = buildAliasIndex(schema)
+  const columns = Object.create(null) as Partial<Record<ColumnKey, number>>
+  const ignoredHeaders: string[] = []
+  let matchedCount = 0
+
+  for (const [index, rawHeader] of headers.entries()) {
+    const trimmed = rawHeader.trim()
+    if (!trimmed) continue
+    const canonical = aliasToCanonical.get(normalizeHeader(trimmed))
+    if (!canonical) {
+      ignoredHeaders.push(trimmed)
+      continue
+    }
+    if (Object.hasOwn(columns, canonical)) {
+      throw new E_SPREADSHEET_HEADERS(
+        `Column "${canonical}" appears more than once in the header row.`
+      )
+    }
+    columns[canonical] = index
+    matchedCount += 1
+  }
+
+  const missing = (Object.entries(schema) as Array<[ColumnKey, ColumnDefinition]>)
+    .filter(([key, def]) => def.required === true && !Object.hasOwn(columns, key))
+    .map(([key]) => key)
+  if (missing.length > 0) {
+    throw new E_SPREADSHEET_HEADERS(
+      `Missing required column${missing.length === 1 ? '' : 's'}: ${missing.join(', ')}.`
+    )
+  }
+
+  if (matchedCount === 0) {
+    throw new E_SPREADSHEET_HEADERS(
+      'CSV header row did not match any expected column in this importer.'
+    )
+  }
+
+  return { columns, ignoredHeaders }
+}
+
+/**
+ * Generates a safe UTF-8 starter CSV template directly from a column schema. Pure.
+ *
+ * @example
+ * ```ts
+ * import { buildCsvTemplate } from '@kevinjohn/adonisjs-simple-spreadsheet'
+ *
+ * const template = buildCsvTemplate({
+ *   name: { required: true, example: 'Acme Corp' },
+ *   email: { example: 'ops@acme.example' },
+ * })
+ * ```
+ */
+export function buildCsvTemplate<TColumns extends Record<string, ColumnDefinition>>(
+  schema: TColumns,
+  options: { filename?: string; delimiter?: string } = {}
+): CsvTemplateFile {
+  const delimiter = options.delimiter ?? ','
+  assertValidDelimiter(delimiter)
+  buildAliasIndex(schema)
+
+  const keys = Object.keys(schema)
+  const examples = keys.map((key) => schema[key]?.example ?? '')
+  const lines = [formatCsvRow(keys, { delimiter, formulaHandling: 'escape' })]
+  if (examples.some((example) => example.length > 0)) {
+    lines.push(formatCsvRow(examples, { delimiter, formulaHandling: 'escape' }))
+  }
+  return {
+    filename: options.filename ?? 'import-template.csv',
+    content: `${lines.join('\n')}\n`,
+  }
+}
+
+function isVineValidationError(error: unknown): error is { code: string; messages: unknown[] } {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    (error as { code: unknown }).code === 'E_VALIDATION_ERROR' &&
+    'messages' in error &&
+    Array.isArray((error as { messages: unknown }).messages)
+  )
+}
+
+function extractKnownValidationMessage(error: unknown): string | null {
+  if (error instanceof E_SPREADSHEET_ROW_VALIDATION) {
+    return error.message
+  }
+  if (isVineValidationError(error)) {
+    const messages = error.messages
+      .map((entry: unknown) =>
+        typeof entry === 'object' &&
+        entry !== null &&
+        'message' in entry &&
+        typeof (entry as { message: unknown }).message === 'string'
+          ? (entry as { message: string }).message
+          : null
+      )
+      .filter((message): message is string => message !== null)
+    return messages.length > 0 ? messages.join(' ') : 'Row validation failed.'
+  }
+  return null
+}
+
+/**
+ * Reusable declarative CSV importer supporting dry-run `preview()`, validated `apply()` and
+ * starter template generation.
+ *
+ * @example
+ * ```ts
+ * import { defineImporter } from '@kevinjohn/adonisjs-simple-spreadsheet'
+ *
+ * const importer = defineImporter({
+ *   columns: {
+ *     name: { required: true, aliases: ['Company Name'], example: 'Acme' },
+ *   },
+ * })
+ * const preview = await importer.preview(csvString, undefined)
+ * ```
+ */
+export class CsvImporter<
+  TColumns extends Record<string, ColumnDefinition>,
+  TValidated = Record<Extract<keyof TColumns, string>, string>,
+  TCreated = TValidated,
+  TContext = undefined,
+> {
+  readonly #definition: ImporterDefinition<TColumns, TValidated, TCreated, TContext>
+  readonly #columnKeys: Array<Extract<keyof TColumns, string>>
+  readonly #formulaHandling: FormulaHandling
+
+  constructor(definition: ImporterDefinition<TColumns, TValidated, TCreated, TContext>) {
+    if (definition.rowValidator && definition.validateRow) {
+      throw new InvalidArgumentsException(
+        'Invalid importer definition: provide either rowValidator or validateRow, not both.'
+      )
+    }
+    if (definition.delimiter !== undefined) {
+      assertValidDelimiter(definition.delimiter)
+    }
+    resolveSpreadsheetLimits(definition.limits)
+    const formulaHandling = definition.formulaHandling ?? 'reject'
+    assertValidFormulaHandling(formulaHandling)
+    buildAliasIndex(definition.columns)
+
+    this.#definition = definition
+    this.#columnKeys = Object.keys(definition.columns) as Array<Extract<keyof TColumns, string>>
+    this.#formulaHandling = formulaHandling
+  }
+
+  async #evaluate(source: CsvSourceInput, context: TContext) {
+    type ColumnKey = Extract<keyof TColumns, string>
+    const normalizedSource = normalizeCsvSource(source)
+    const stream = parseCsvChunks(openCsvSourceChunks(normalizedSource), {
+      delimiter: this.#definition.delimiter,
+      limits: this.#definition.limits,
+      countFirstRowAsHeader: true,
+    })
+
+    let mapped: MappedHeaders<ColumnKey> | null = null
+    const previewRows: ImporterPreviewRow[] = []
+    const toCreate: TCreated[] = []
+    let createCount = 0
+    let skipCount = 0
+    let errorCount = 0
+
+    for await (const record of stream) {
+      if (!mapped) {
+        mapped = mapHeaders(this.#definition.columns, record.cells)
+        continue
+      }
+
+      const raw = Object.create(null) as Record<ColumnKey, string>
+      const formulaErrors: string[] = []
+      for (const key of this.#columnKeys) {
+        const index = Object.hasOwn(mapped.columns, key) ? mapped.columns[key] : undefined
+        const cell = index === undefined ? '' : (record.cells[index] ?? '')
+        const columnHandling =
+          this.#definition.columns[key]?.formulaHandling ?? this.#formulaHandling
+        try {
+          raw[key] = applyFormulaHandling(cell, columnHandling, {
+            rowNumber: record.rowNumber,
+            column: key,
+          })
+        } catch (error) {
+          if (error instanceof E_SPREADSHEET_FORMULA) {
+            raw[key] = cell
+            formulaErrors.push(error.message)
+          } else {
+            throw error
+          }
+        }
+      }
+
+      const defaultLabel =
+        this.#definition.labelFor?.(raw) ??
+        (this.#columnKeys[0]
+          ? raw[this.#columnKeys[0]].trim() || '(blank)'
+          : `Row ${record.rowNumber}`)
+
+      if (formulaErrors.length > 0) {
+        errorCount += 1
+        previewRows.push({
+          rowNumber: record.rowNumber,
+          label: defaultLabel,
+          outcome: 'error',
+          reason: formulaErrors.join(' '),
+        })
+        continue
+      }
+
+      let validated: TValidated
+      try {
+        if (this.#definition.rowValidator) {
+          validated = await this.#definition.rowValidator.validate(raw)
+        } else if (this.#definition.validateRow) {
+          validated = await this.#definition.validateRow(raw, record.rowNumber)
+        } else {
+          // Safe: `defineImporter` overloads constrain TValidated to Record<ColumnKey, string>
+          // whenever neither rowValidator nor validateRow is supplied.
+          validated = raw as unknown as TValidated
+        }
+      } catch (error) {
+        const reason = extractKnownValidationMessage(error)
+        if (reason === null) {
+          throw error
+        }
+        errorCount += 1
+        previewRows.push({
+          rowNumber: record.rowNumber,
+          label: defaultLabel,
+          outcome: 'error',
+          reason,
+        })
+        continue
+      }
+
+      let decision: ClassifyDecision<TCreated>
+      if (this.#definition.classify) {
+        decision = await this.#definition.classify(validated, context, record.rowNumber)
+      } else {
+        // Safe: `defineImporter` overloads constrain TCreated to TValidated when classify is omitted.
+        decision = { kind: 'create', value: validated as unknown as TCreated }
+      }
+
+      const label = decision.label ?? defaultLabel
+      if (decision.kind === 'create') {
+        createCount += 1
+        toCreate.push(decision.value)
+        previewRows.push({ rowNumber: record.rowNumber, label, outcome: 'create', reason: null })
+      } else if (decision.kind === 'skip') {
+        skipCount += 1
+        previewRows.push({
+          rowNumber: record.rowNumber,
+          label,
+          outcome: 'skip',
+          reason: decision.reason,
+        })
+      } else {
+        errorCount += 1
+        previewRows.push({
+          rowNumber: record.rowNumber,
+          label,
+          outcome: 'error',
+          reason: decision.reason,
+        })
+      }
+    }
+
+    if (!mapped) {
+      throw new E_SPREADSHEET_HEADERS('CSV file is empty or missing a header row.')
+    }
+
+    return {
+      preview: {
+        totalRows: previewRows.length,
+        counts: { create: createCount, skip: skipCount, error: errorCount },
+        ignoredHeaders: mapped.ignoredHeaders,
+        rows: previewRows,
+      } satisfies ImporterPreview,
+      toCreate,
+    }
+  }
+
+  /**
+   * Validates every row without mutating storage and returns create/skip/error outcomes.
+   *
+   * @example
+   * ```ts
+   * const preview = await importer.preview(csv, context)
+   * ```
+   */
+  async preview(source: CsvSourceInput, context: TContext): Promise<ImporterPreview> {
+    const { preview } = await this.#evaluate(source, context)
+    return preview
+  }
+
+  /**
+   * Validates every row before invoking `commit`. Refuses with `E_SPREADSHEET_VALIDATION`
+   * (carrying `error.preview`) if any row has an error, skips rows classified as `'skip'`, and
+   * invokes `commit(rows)` only when at least one row will be created. Wrap your persistence
+   * writes inside a database transaction inside `commit` for atomic storage commits.
+   *
+   * @example
+   * ```ts
+   * const result = await importer.apply(csv, context, async (rows) => {
+   *   await db.transaction(async (trx) => {
+   *     await Client.createMany(rows, { client: trx })
+   *   })
+   * })
+   * ```
+   */
+  async apply(
+    source: CsvSourceInput,
+    context: TContext,
+    commit: (rows: readonly TCreated[]) => Promise<void>
+  ): Promise<ImporterApplyResult> {
+    const { preview, toCreate } = await this.#evaluate(source, context)
+    if (preview.counts.error > 0) {
+      throw new E_SPREADSHEET_VALIDATION(preview.counts.error, { preview })
+    }
+    if (toCreate.length === 0) {
+      return { created: 0, skipped: preview.counts.skip, changed: false }
+    }
+    await commit(toCreate)
+    return { created: toCreate.length, skipped: preview.counts.skip, changed: true }
+  }
+
+  /**
+   * Generates a starter CSV template from this importer's column schema.
+   *
+   * @example
+   * ```ts
+   * const template = importer.buildTemplate({ filename: 'clients-template.csv' })
+   * ```
+   */
+  buildTemplate(options?: { filename?: string }): CsvTemplateFile {
+    return buildCsvTemplate(this.#definition.columns, {
+      filename: options?.filename,
+      delimiter: this.#definition.delimiter,
+    })
+  }
+}
+
+/**
+ * Defines a reusable `CsvImporter` with declarative column aliases, formula-injection protection,
+ * optional VineJS row validation, custom duplicate/reference classification, dry-run preview and
+ * pre-validated apply.
+ *
+ * @example
+ * ```ts
+ * import { defineImporter } from '@kevinjohn/adonisjs-simple-spreadsheet'
+ *
+ * const clientsImporter = defineImporter({
+ *   columns: {
+ *     name: { required: true, aliases: ['Client Name'], example: 'Acme Ltd' },
+ *   },
+ * })
+ * ```
+ */
+export function defineImporter<
+  TColumns extends Record<string, ColumnDefinition>,
+  TValidated,
+  TCreated,
+  TContext = undefined,
+>(
+  definition: ImporterBaseOptions<TColumns> & {
+    rowValidator: NonNullable<
+      ImporterDefinition<TColumns, TValidated, TCreated, TContext>['rowValidator']
+    >
+    validateRow?: undefined
+    classify: (
+      validated: NoInfer<TValidated>,
+      context: TContext,
+      rowNumber: number
+    ) => Promise<ClassifyDecision<TCreated>> | ClassifyDecision<TCreated>
+  }
+): CsvImporter<TColumns, TValidated, TCreated, TContext>
+export function defineImporter<
+  TColumns extends Record<string, ColumnDefinition>,
+  TValidated,
+  TCreated,
+  TContext = undefined,
+>(
+  definition: ImporterBaseOptions<TColumns> & {
+    rowValidator?: undefined
+    validateRow: (
+      row: Record<Extract<keyof TColumns, string>, string>,
+      rowNumber: number
+    ) => Promise<TValidated> | TValidated
+    classify: (
+      validated: NoInfer<TValidated>,
+      context: TContext,
+      rowNumber: number
+    ) => Promise<ClassifyDecision<TCreated>> | ClassifyDecision<TCreated>
+  }
+): CsvImporter<TColumns, TValidated, TCreated, TContext>
+export function defineImporter<
+  TColumns extends Record<string, ColumnDefinition>,
+  TValidated,
+  TContext = undefined,
+>(
+  definition: ImporterBaseOptions<TColumns> & {
+    rowValidator: NonNullable<
+      ImporterDefinition<TColumns, TValidated, TValidated, TContext>['rowValidator']
+    >
+    validateRow?: undefined
+    classify?: undefined
+  }
+): CsvImporter<TColumns, TValidated, TValidated, TContext>
+export function defineImporter<
+  TColumns extends Record<string, ColumnDefinition>,
+  TValidated,
+  TContext = undefined,
+>(
+  definition: ImporterBaseOptions<TColumns> & {
+    rowValidator?: undefined
+    validateRow: (
+      row: Record<Extract<keyof TColumns, string>, string>,
+      rowNumber: number
+    ) => Promise<TValidated> | TValidated
+    classify?: undefined
+  }
+): CsvImporter<TColumns, TValidated, TValidated, TContext>
+export function defineImporter<
+  TColumns extends Record<string, ColumnDefinition>,
+  TCreated,
+  TContext = undefined,
+>(
+  definition: ImporterBaseOptions<TColumns> & {
+    rowValidator?: undefined
+    validateRow?: undefined
+    classify: (
+      validated: Record<Extract<keyof TColumns, string>, string>,
+      context: TContext,
+      rowNumber: number
+    ) => Promise<ClassifyDecision<TCreated>> | ClassifyDecision<TCreated>
+  }
+): CsvImporter<TColumns, Record<Extract<keyof TColumns, string>, string>, TCreated, TContext>
+export function defineImporter<
+  TColumns extends Record<string, ColumnDefinition>,
+  TContext = undefined,
+>(
+  definition: ImporterBaseOptions<TColumns> & {
+    rowValidator?: undefined
+    validateRow?: undefined
+    classify?: undefined
+  }
+): CsvImporter<
+  TColumns,
+  Record<Extract<keyof TColumns, string>, string>,
+  Record<Extract<keyof TColumns, string>, string>,
+  TContext
+>
+export function defineImporter<
+  TColumns extends Record<string, ColumnDefinition>,
+  TValidated = Record<Extract<keyof TColumns, string>, string>,
+  TCreated = TValidated,
+  TContext = undefined,
+>(
+  definition: ImporterDefinition<TColumns, TValidated, TCreated, TContext>
+): CsvImporter<TColumns, TValidated, TCreated, TContext> {
+  return new CsvImporter(definition)
+}
+
+export { normalizeHeader }

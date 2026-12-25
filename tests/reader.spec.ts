@@ -1,0 +1,392 @@
+import { join } from 'node:path'
+import { test } from '@japa/runner'
+import { InvalidArgumentsException } from '@adonisjs/core/exceptions'
+import {
+  E_SPREADSHEET_FORMULA,
+  E_SPREADSHEET_HEADERS,
+  E_SPREADSHEET_MALFORMED,
+  E_SPREADSHEET_TOO_LARGE,
+  SimpleSpreadsheetReader,
+  applyFormulaHandling,
+  escapeFormulaCell,
+  hasFormulaPrefix,
+  normalizeHeader,
+  parseCsvText,
+} from '../index.ts'
+
+test.group('SimpleSpreadsheetReader & CSV parser', () => {
+  test('parses BOM, CRLF, quoted newlines, escaped quotes and preserves quoted empty cells', async ({
+    assert,
+  }) => {
+    const csv =
+      '\uFEFF"Full Name",Notes\r\n' +
+      '"Ada ""The First""","Line 1\r\nLine 2"\r\n' +
+      '\r\n' +
+      '"",""\r\n' +
+      'Grace,Plain\r\n'
+
+    const rows = await SimpleSpreadsheetReader.fromString(csv)
+      .normalizeHeaders()
+      .trimValues()
+      .toArray()
+
+    assert.equal(rows.length, 3)
+    assert.deepEqual(rows[0], {
+      rowNumber: 2,
+      data: Object.assign(Object.create(null), {
+        full_name: 'Ada "The First"',
+        notes: 'Line 1\nLine 2',
+      }),
+    })
+    assert.deepEqual(rows[1], {
+      rowNumber: 5,
+      data: Object.assign(Object.create(null), { full_name: '', notes: '' }),
+    })
+    assert.equal(rows[2].rowNumber, 6)
+    assert.equal(rows[2].data.full_name, 'Grace')
+  })
+
+  test('handles multi-byte UTF-8, CRLF and escaped quotes split across chunk boundaries', async ({
+    assert,
+  }) => {
+    const raw = Buffer.from('name,emoji\r\n"A""B","🚀 café"\r\n', 'utf8')
+    async function* singleByteStream() {
+      for (let i = 0; i < raw.length; i++) {
+        yield raw.subarray(i, i + 1)
+      }
+    }
+
+    const rows = await SimpleSpreadsheetReader.fromStream(singleByteStream()).toArray()
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0].data.name, 'A"B')
+    assert.equal(rows[0].data.emoji, '🚀 café')
+  })
+
+  test('flushes decoder when switching from byte chunks to string chunks', async ({ assert }) => {
+    async function* mixedStream() {
+      yield Buffer.from('name\nAda', 'utf8')
+      yield '\nGrace\n'
+    }
+    const rows = await SimpleSpreadsheetReader.fromStream(mixedStream()).toArray()
+    assert.deepEqual(
+      rows.map((r) => r.data.name),
+      ['Ada', 'Grace']
+    )
+
+    // Broken trailing UTF-8 before switching to string fails cleanly.
+    async function* brokenMixedStream() {
+      yield Uint8Array.from([0xe2, 0x82]) // incomplete 3-byte sequence
+      yield 'oops'
+    }
+    await assert.rejects(
+      () => SimpleSpreadsheetReader.fromStream(brokenMixedStream()).toArray(),
+      /not valid UTF-8/
+    )
+  })
+
+  test('rejects invalid UTF-8 bytes and trailing incomplete UTF-8 sequences', async ({
+    assert,
+  }) => {
+    await assert.rejects(
+      () => SimpleSpreadsheetReader.fromBuffer(Uint8Array.from([0xff, 0xfe])).toArray(),
+      /not valid UTF-8/
+    )
+    await assert.rejects(
+      () => SimpleSpreadsheetReader.fromBuffer(Uint8Array.from([0x61, 0xe2, 0x82])).toArray(),
+      /not valid UTF-8/
+    )
+  })
+
+  test('fromFile opens lazily so getHeaders followed by toArray succeeds without FD leaks', async ({
+    assert,
+    fs,
+  }) => {
+    await fs.create('clients.csv', 'Client Name,Email\nAcme,ops@acme.example\n')
+    const filePath = join(fs.basePath, 'clients.csv')
+
+    const reader = SimpleSpreadsheetReader.fromFile(filePath).normalizeHeaders()
+    assert.deepEqual(await reader.getHeaders(), ['client_name', 'email'])
+    const rows = await reader.toArray()
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0].data.client_name, 'Acme')
+
+    const fromMultipart = SimpleSpreadsheetReader.fromMultipartFile({ tmpPath: filePath })
+    const multipartRows = await fromMultipart.toArray()
+    assert.equal(multipartRows.length, 1)
+    const fromGenericFile = await SimpleSpreadsheetReader.from({ tmpPath: filePath }).toArray()
+    assert.equal(fromGenericFile.length, 1)
+    const fromGenericBuffer = await SimpleSpreadsheetReader.from(Buffer.from('a\n1\n')).toArray()
+    assert.equal(fromGenericBuffer.length, 1)
+  })
+
+  test('take(n) stops immediately without reading row n+1 and take(0) yields nothing', async ({
+    assert,
+  }) => {
+    let pulledAfterSecond = false
+    async function* guardedStream() {
+      yield 'name\n'
+      yield 'row1\n'
+      yield 'row2\n'
+      pulledAfterSecond = true
+      throw new Error('Should not have pulled row 3')
+    }
+
+    const rows = await SimpleSpreadsheetReader.fromStream(guardedStream()).take(2).toArray()
+    assert.equal(rows.length, 2)
+    assert.isFalse(pulledAfterSecond)
+
+    const zeroRows = await SimpleSpreadsheetReader.fromString('name\nAda\nGrace\n')
+      .take(0)
+      .toArray()
+    assert.deepEqual(zeroRows, [])
+
+    const noHeaderZero = await SimpleSpreadsheetReader.fromString('Ada\nGrace\n')
+      .noHeaderRow()
+      .take(0)
+      .toArray()
+    assert.deepEqual(noHeaderZero, [])
+  })
+
+  test('checks formula prefixes before trimming and catches control, newline and full-width triggers', async ({
+    assert,
+  }) => {
+    for (const payload of [
+      '=1+1',
+      '+cmd',
+      '-2+3',
+      '@SUM(1,2)',
+      '  =1+1',
+      '\tfoo',
+      '\rfoo',
+      '\nfoo',
+      '\u200B=1+1',
+      '\u0000+1',
+      '＝SUM(A1)',
+      '＋1',
+      '－1',
+      '＠SUM',
+    ]) {
+      assert.isTrue(hasFormulaPrefix(payload), `Expected trigger for ${JSON.stringify(payload)}`)
+      assert.equal(escapeFormulaCell(payload), `'${payload}`)
+    }
+    assert.isFalse(hasFormulaPrefix('  Acme Corp'))
+    assert.equal(escapeFormulaCell('Acme Corp'), 'Acme Corp')
+
+    // Raw leading tab must still be caught even when trimValues() is enabled!
+    try {
+      await SimpleSpreadsheetReader.fromString('name\n"\tfoo"\n')
+        .trimValues()
+        .formulaHandling('reject')
+        .toArray()
+      assert.fail('Expected formula exception')
+    } catch (error) {
+      assert.instanceOf(error, E_SPREADSHEET_FORMULA)
+      assert.equal(
+        (error as InstanceType<typeof E_SPREADSHEET_FORMULA>).code,
+        'E_SPREADSHEET_FORMULA'
+      )
+      assert.equal((error as InstanceType<typeof E_SPREADSHEET_FORMULA>).status, 400)
+      assert.equal((error as InstanceType<typeof E_SPREADSHEET_FORMULA>).rowNumber, 2)
+      assert.equal((error as InstanceType<typeof E_SPREADSHEET_FORMULA>).column, 'name')
+    }
+
+    // Header formula check under reject and escape.
+    await assert.rejects(
+      () =>
+        SimpleSpreadsheetReader.fromString('=evil,ok\n1,2\n')
+          .formulaHandling('reject')
+          .getHeaders(),
+      /looks like a spreadsheet formula/
+    )
+    assert.deepEqual(
+      await SimpleSpreadsheetReader.fromString('=evil,ok\n1,2\n')
+        .formulaHandling('escape')
+        .getHeaders(),
+      ["'=evil", 'ok']
+    )
+
+    assert.equal(applyFormulaHandling('=1', 'allow', { rowNumber: 1, column: 'a' }), '=1')
+  })
+
+  test('rejects duplicate or colliding headers in both rows() and getHeaders()', async ({
+    assert,
+  }) => {
+    const csv = 'Full Name,full_name\nAda,Grace\n'
+    for (const run of [
+      () => SimpleSpreadsheetReader.fromString(csv).normalizeHeaders().toArray(),
+      () => SimpleSpreadsheetReader.fromString(csv).normalizeHeaders().getHeaders(),
+    ]) {
+      try {
+        await run()
+        assert.fail('Expected duplicate header exception')
+      } catch (error) {
+        assert.instanceOf(error, E_SPREADSHEET_HEADERS)
+        assert.equal((error as InstanceType<typeof E_SPREADSHEET_HEADERS>).status, 400)
+      }
+    }
+
+    // Blank header row throws E_SPREADSHEET_HEADERS.
+    await assert.rejects(
+      () => SimpleSpreadsheetReader.fromString('"",""\n1,2\n').toArray(),
+      /missing a header row/
+    )
+    assert.deepEqual(await SimpleSpreadsheetReader.fromString('').getHeaders(), [])
+  })
+
+  test('uses null-prototype objects for prototype-sensitive headers', async ({ assert }) => {
+    const protoKey = '__proto__'
+    const csv = `${protoKey},constructor,toString\na,b,c\n`
+    const rows = await SimpleSpreadsheetReader.fromString(csv).toArray()
+    assert.equal(Object.getPrototypeOf(rows[0].data), null)
+    assert.equal(rows[0].data[protoKey], 'a')
+    assert.equal(rows[0].data['constructor'], 'b')
+    assert.equal(rows[0].data['toString'], 'c')
+    assert.deepEqual(({} as Record<string, unknown>).polluted, undefined)
+  })
+
+  test('supports noHeaderRow, skipHeaderRow, useHeaders, delimiter, skip, mapValues and rawRecords', async ({
+    assert,
+  }) => {
+    const custom = await SimpleSpreadsheetReader.fromString('ign1;ign2\na;b\nc;d\ne;f\n')
+      .delimiter(';')
+      .skipHeaderRow()
+      .useHeaders(['first', 'second'])
+      .skip(1)
+      .take(1)
+      .mapValues((v, h) => `${h}:${v}`)
+      .toArray()
+    assert.equal(custom.length, 1)
+    assert.equal(custom[0].data.first, 'first:c')
+    assert.equal(custom[0].data.second, 'second:d')
+
+    const headerless = await SimpleSpreadsheetReader.fromString('a,b\nc,d\n')
+      .noHeaderRow()
+      .toArray()
+    assert.equal(headerless.length, 2)
+    assert.equal(headerless[0].data['0'], 'a')
+
+    const customHeadersOnly = await SimpleSpreadsheetReader.fromString('1,2\n')
+      .normalizeHeaders()
+      .useHeaders(['First Name', 'Email'])
+      .getHeaders()
+    assert.deepEqual(customHeadersOnly, ['first_name', 'email'])
+
+    const rawRecords = []
+    for await (const rec of SimpleSpreadsheetReader.fromString('a,b\n1,2\n').rawRecords()) {
+      rawRecords.push(rec)
+    }
+    assert.equal(rawRecords.length, 2)
+    assert.deepEqual(parseCsvText('a,b\n1,2\n'), rawRecords)
+    assert.equal(normalizeHeader('  Job--Title  '), 'job_title')
+  })
+
+  test('enforces byte, row, column limits and syntax errors with exact codes and statuses', async ({
+    assert,
+  }) => {
+    try {
+      await SimpleSpreadsheetReader.fromString('a\n1234567890\n').limits({ maxBytes: 5 }).toArray()
+      assert.fail('Expected too large')
+    } catch (error) {
+      assert.instanceOf(error, E_SPREADSHEET_TOO_LARGE)
+      assert.equal((error as InstanceType<typeof E_SPREADSHEET_TOO_LARGE>).status, 413)
+    }
+
+    await assert.rejects(
+      () =>
+        SimpleSpreadsheetReader.fromBuffer(Buffer.from('a\n1234567890\n'))
+          .limits({ maxBytes: 5 })
+          .toArray(),
+      /byte limit/
+    )
+
+    await assert.rejects(
+      () => SimpleSpreadsheetReader.fromString('a\n1\n2\n3\n').limits({ maxRows: 2 }).toArray(),
+      /row limit/
+    )
+
+    await assert.rejects(
+      () =>
+        SimpleSpreadsheetReader.fromString('a,b,c\n1,2,3\n').limits({ maxColumns: 2 }).toArray(),
+      /column limit/
+    )
+
+    // Syntax errors: unclosed quote, quote inside unquoted cell, trailing chars after closing quote, ragged row.
+    for (const malformed of ['a\n"unclosed', 'a\nfoo"bar\n', 'a\n"ok"extra\n', 'a,b\n1,2,3\n']) {
+      try {
+        await SimpleSpreadsheetReader.fromString(malformed).toArray()
+        assert.fail(`Expected malformed error for ${malformed}`)
+      } catch (error) {
+        assert.instanceOf(error, E_SPREADSHEET_MALFORMED)
+        assert.equal((error as InstanceType<typeof E_SPREADSHEET_MALFORMED>).status, 400)
+      }
+    }
+
+    // Trailing whitespace after closing quote is accepted, and EOF right after closing quote works.
+    assert.deepEqual(parseCsvText('"a"  ,"b"\n"1","2"'), [
+      { rowNumber: 1, cells: ['a', 'b'] },
+      { rowNumber: 2, cells: ['1', '2'] },
+    ])
+    // Standalone CR line endings work.
+    assert.deepEqual(parseCsvText('a,b\r1,2\r'), [
+      { rowNumber: 1, cells: ['a', 'b'] },
+      { rowNumber: 2, cells: ['1', '2'] },
+    ])
+  })
+
+  test('rejects invalid developer options with InvalidArgumentsException', async ({ assert }) => {
+    assert.throws(
+      () => SimpleSpreadsheetReader.fromString('a').delimiter('::'),
+      InvalidArgumentsException
+    )
+    assert.throws(
+      () => SimpleSpreadsheetReader.fromString('a').delimiter('"'),
+      InvalidArgumentsException
+    )
+    assert.throws(
+      () => SimpleSpreadsheetReader.fromString('a').limits({ maxBytes: 0 }),
+      InvalidArgumentsException
+    )
+    assert.throws(
+      () => SimpleSpreadsheetReader.fromString('a').limits({ maxRows: -1 }),
+      InvalidArgumentsException
+    )
+    assert.throws(
+      () => SimpleSpreadsheetReader.fromString('a').limits({ maxColumns: Number.NaN }),
+      InvalidArgumentsException
+    )
+    assert.throws(() => SimpleSpreadsheetReader.fromString('a').skip(-1), InvalidArgumentsException)
+    assert.throws(
+      () => SimpleSpreadsheetReader.fromString('a').take(Number.POSITIVE_INFINITY),
+      InvalidArgumentsException
+    )
+    assert.throws(
+      () => SimpleSpreadsheetReader.fromString('a').useHeaders(['a', 'a']),
+      InvalidArgumentsException
+    )
+    assert.throws(() => SimpleSpreadsheetReader.fromFile(''), InvalidArgumentsException)
+    assert.throws(
+      () => SimpleSpreadsheetReader.fromString('a').formulaHandling('bogus' as 'allow'),
+      InvalidArgumentsException
+    )
+    assert.throws(() => SimpleSpreadsheetReader.from({} as never), InvalidArgumentsException)
+    assert.throws(() => SimpleSpreadsheetReader.fromString(123 as never), InvalidArgumentsException)
+    assert.throws(
+      () => SimpleSpreadsheetReader.fromBuffer('not-buf' as never),
+      InvalidArgumentsException
+    )
+    assert.throws(
+      () => SimpleSpreadsheetReader.fromStream('not-stream' as never),
+      InvalidArgumentsException
+    )
+    assert.throws(
+      () => SimpleSpreadsheetReader.fromMultipartFile('not-file' as never),
+      InvalidArgumentsException
+    )
+    assert.throws(() => parseCsvText(123 as never), InvalidArgumentsException)
+
+    await assert.rejects(
+      () => SimpleSpreadsheetReader.fromMultipartFile({ clientName: 'a.csv' }).toArray(),
+      E_SPREADSHEET_MALFORMED
+    )
+  })
+})

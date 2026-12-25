@@ -1,0 +1,146 @@
+{
+  "name": "@kevinjohn/adonisjs-simple-spreadsheet",
+  "description": "Streaming, bounded, formula-safe CSV reader, writer and dry-run importer for AdonisJS 7 (inspired by spatie/simple-excel)",
+  "version": "0.1.0",
+  "engines": {
+    "node": ">=24.11.1"
+  },
+  "devEngines": {
+    "runtime": {
+      "name": "node",
+      "version": "^24.11.1",
+      "onFail": "download"
+    }
+  },
+  "type": "module",
+  "files": [
+    "build",
+    "!build/bin",
+    "!build/tests",
+    "CHANGELOG.md"
+  ],
+  "main": "./build/index.js",
+  "exports": {
+    ".": "./build/index.js",
+    "./types": {
+      "types": "./build/src/types.d.ts",
+      "default": "./build/src/types.js"
+    },
+    "./importer": "./build/src/importer.js"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint --max-warnings 0 .",
+    "format": "prettier --write .",
+    "format:check": "git ls-files -z | xargs -0 prettier --check --ignore-unknown --no-error-on-unmatched-pattern",
+    "quick:test": "node --import=@poppinss/ts-exec --enable-source-maps bin/test.ts",
+    "pretest": "pnpm lint",
+    "test": "c8 pnpm quick:test",
+    "test:built-exports": "TEST_BUILT_EXPORTS=1 pnpm quick:test --files=package_exports.spec.ts --files=package_files.spec.ts",
+    "test:consumer": "node --import=@poppinss/ts-exec --enable-source-maps bin/test_consumer.ts",
+    "check": "pnpm format:check && pnpm typecheck && pnpm test",
+    "check:changed": "node --import=@poppinss/ts-exec --enable-source-maps bin/check_changed.ts",
+    "precompile": "pnpm lint",
+    "compile": "tsdown && tsc -p tsconfig.build.json --emitDeclarationOnly --declaration",
+    "build": "pnpm compile",
+    "release": "bash bin/release_check.sh",
+    "docs:check": "node --import=@poppinss/ts-exec --enable-source-maps bin/docs_check.ts",
+    "docs:api": "typedoc",
+    "docs:dev": "pnpm docs:api && vitepress dev docs",
+    "docs:build": "pnpm docs:api && vitepress build docs"
+  },
+  "c8": {
+    "reporter": [
+      "text",
+      "html",
+      "lcov"
+    ],
+    "exclude": [
+      "tests/**",
+      "bin/**",
+      "src/types.ts"
+    ],
+    "all": true,
+    "include": [
+      "index.ts",
+      "src/**/*.ts"
+    ],
+    "check-coverage": true,
+    "statements": 98,
+    "lines": 98,
+    "branches": 92,
+    "functions": 98
+  },
+  "keywords": [
+    "adonisjs",
+    "adonisjs-7",
+    "csv",
+    "spreadsheet",
+    "simple-excel",
+    "import",
+    "export"
+  ],
+  "author": "Kevinjohn Gallagher",
+  "license": "MIT",
+  "homepage": "https://kevinjohn.github.io/oss-adonisjs-simple-spreadsheet/",
+  "bugs": {
+    "url": "https://github.com/Kevinjohn/oss-adonisjs-simple-spreadsheet/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Kevinjohn/oss-adonisjs-simple-spreadsheet.git"
+  },
+  "devDependencies": {
+    "@adonisjs/core": "^7.0.1",
+    "@adonisjs/eslint-config": "^3.1.0",
+    "@adonisjs/prettier-config": "^1.5.0",
+    "@adonisjs/tsconfig": "^2.0.0",
+    "@japa/assert": "^4.2.0",
+    "@japa/expect-type": "^2.0.4",
+    "@japa/file-system": "^3.0.0",
+    "@japa/runner": "^5.4.0",
+    "@poppinss/ts-exec": "^1.5.2",
+    "@types/node": "^24.0.0",
+    "@vinejs/vine": "^4.4.0",
+    "c8": "^12.0.0",
+    "eslint": "^10.17.0",
+    "prettier": "^3.10.3",
+    "reflect-metadata": "^0.2.2",
+    "tsdown": "^0.23.10",
+    "typedoc": "^0.28.20",
+    "typedoc-plugin-markdown": "^4.14.1",
+    "typescript": "^5.9.3",
+    "vitepress": "^1.6.4"
+  },
+  "peerDependencies": {
+    "@adonisjs/core": "^7.0.0",
+    "@vinejs/vine": "^4.0.0",
+    "typescript": "^5.9.3 || ^6.0.3"
+  },
+  "peerDependenciesMeta": {
+    "@vinejs/vine": {
+      "optional": true
+    },
+    "typescript": {
+      "optional": true
+    }
+  },
+  "tsdown": {
+    "entry": [
+      "./index.ts",
+      "./src/types.ts",
+      "./src/importer.ts"
+    ],
+    "outDir": "./build",
+    "clean": true,
+    "format": "esm",
+    "minify": "dce-only",
+    "fixedExtension": false,
+    "dts": false,
+    "treeshake": false,
+    "sourcemap": false,
+    "target": "esnext"
+  },
+  "prettier": "@adonisjs/prettier-config",
+  "packageManager": "pnpm@11.29.1"
+}

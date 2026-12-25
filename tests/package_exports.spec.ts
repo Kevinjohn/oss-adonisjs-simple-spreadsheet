@@ -1,0 +1,64 @@
+import { test } from '@japa/runner'
+import { readFile } from 'node:fs/promises'
+
+const entrySpecifier = process.env.TEST_BUILT_EXPORTS ? '../build/index.js' : '../index.ts'
+const importerSpecifier = process.env.TEST_BUILT_EXPORTS
+  ? '../build/src/importer.js'
+  : '../src/importer.ts'
+
+test.group('package exports', () => {
+  test('root entry exports the exact expected public API', async ({ assert }) => {
+    const mod = await import(entrySpecifier)
+    const actualKeys = Object.keys(mod).sort()
+    const expectedKeys = [
+      'CsvImporter',
+      'DEFAULT_MAX_BYTES',
+      'DEFAULT_MAX_COLUMNS',
+      'DEFAULT_MAX_ROWS',
+      'E_SPREADSHEET_FORMULA',
+      'E_SPREADSHEET_HEADERS',
+      'E_SPREADSHEET_MALFORMED',
+      'E_SPREADSHEET_ROW_VALIDATION',
+      'E_SPREADSHEET_TOO_LARGE',
+      'E_SPREADSHEET_VALIDATION',
+      'E_SPREADSHEET_WRITER_STATE',
+      'SimpleSpreadsheetReader',
+      'SimpleSpreadsheetWriter',
+      'SpreadsheetFormulaException',
+      'SpreadsheetHeaderException',
+      'SpreadsheetImportValidationException',
+      'SpreadsheetMalformedException',
+      'SpreadsheetRowValidationException',
+      'SpreadsheetTooLargeException',
+      'SpreadsheetWriterStateException',
+      'applyFormulaHandling',
+      'buildCsvTemplate',
+      'defineImporter',
+      'errors',
+      'escapeFormulaCell',
+      'formatCsvCell',
+      'formatCsvRow',
+      'hasFormulaPrefix',
+      'mapHeaders',
+      'normalizeHeader',
+      'parseCsvText',
+    ].sort()
+    assert.deepEqual(actualKeys, expectedKeys)
+  })
+
+  test('./importer subpath exports importer primitives', async ({ assert }) => {
+    const mod = await import(importerSpecifier)
+    assert.deepEqual(Object.keys(mod).sort(), [
+      'CsvImporter',
+      'buildCsvTemplate',
+      'defineImporter',
+      'mapHeaders',
+      'normalizeHeader',
+    ])
+  })
+
+  test('exports map matches built targets', async ({ assert }) => {
+    const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
+    assert.deepEqual(Object.keys(pkg.exports).sort(), ['.', './importer', './types'])
+  })
+})
