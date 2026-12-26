@@ -202,13 +202,14 @@ test.group('xlsx writer', () => {
       }
     }
     const stream = SimpleSpreadsheetWriter.toReadable(rows(), { driver })
-    let atDestroy = 0
-    stream.once('data', () => {
-      atDestroy = produced
-      stream.destroy()
-    })
+    stream.on('data', () => {})
+    await once(stream, 'data')
+    // Leave while rows are being collected for the next piece.
+    while (produced < 20) await new Promise((resolve) => setImmediate(resolve))
+    const atDestroy = produced
+    stream.destroy()
     // The stream closes only once the row source has been released.
-    await once(stream, 'close')
+    if (!stream.closed) await once(stream, 'close')
     assert.isTrue(isCleanedUp)
     assert.isAtMost(produced - atDestroy, 1)
   })
