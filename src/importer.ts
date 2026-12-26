@@ -4,6 +4,7 @@ import { formatCsvRow } from './csv_writer.ts'
 import {
   E_SPREADSHEET_FORMULA,
   E_SPREADSHEET_HEADERS,
+  E_SPREADSHEET_MALFORMED,
   E_SPREADSHEET_ROW_VALIDATION,
   E_SPREADSHEET_VALIDATION,
 } from './errors.ts'
@@ -67,7 +68,9 @@ function buildAliasIndex<TColumns extends Record<string, ColumnDefinition>>(
 /**
  * Resolves raw CSV headers against declarative column definitions and aliases.
  * Throws `E_SPREADSHEET_HEADERS` on duplicate mapped columns, missing required columns, or when
- * none of the declared columns appear in the header row. Pure.
+ * none of the declared columns appear in the header row. When `options.delimiter` is `','`
+ * (the default) and a single unmatched header splits on `';'` into recognized aliases, throws
+ * `E_SPREADSHEET_HEADERS` with a semicolon-delimiter hint. Pure.
  *
  * @example
  * ```ts
@@ -82,9 +85,12 @@ function buildAliasIndex<TColumns extends Record<string, ColumnDefinition>>(
  */
 export function mapHeaders<TColumns extends Record<string, ColumnDefinition>>(
   schema: TColumns,
-  headers: readonly string[]
+  headers: readonly string[],
+  options: { delimiter?: string } = {}
 ): MappedHeaders<Extract<keyof TColumns, string>> {
   type ColumnKey = Extract<keyof TColumns, string>
+  const delimiter = options.delimiter ?? ','
+  assertValidDelimiter(delimiter)
   const aliasToCanonical = buildAliasIndex(schema)
   const columns = Object.create(null) as Partial<Record<ColumnKey, number>>
   const ignoredHeaders: string[] = []
@@ -105,6 +111,18 @@ export function mapHeaders<TColumns extends Record<string, ColumnDefinition>>(
     }
     columns[canonical] = index
     matchedCount += 1
+  }
+
+  if (matchedCount === 0 && delimiter === ',' && headers.length === 1) {
+    const singleHeader = headers[0]
+    if (
+      singleHeader.includes(';') &&
+      singleHeader.split(';').some((part) => aliasToCanonical.has(normalizeHeader(part)))
+    ) {
+      throw new E_SPREADSHEET_HEADERS(
+        'This file appears to use semicolons (;) instead of commas (,). Re-save it as comma-separated CSV UTF-8, or configure the importer delimiter as ";".'
+      )
+    }
   }
 
   const missing = (Object.entries(schema) as Array<[ColumnKey, ColumnDefinition]>)
@@ -244,6 +262,7 @@ export class CsvImporter<
     })
 
     let mapped: MappedHeaders<ColumnKey> | null = null
+    let headerCount = 0
     const previewRows: ImporterPreviewRow[] = []
     const toCreate: TCreated[] = []
     let createCount = 0
@@ -252,8 +271,21 @@ export class CsvImporter<
 
     for await (const record of stream) {
       if (!mapped) {
-        mapped = mapHeaders(this.#definition.columns, record.cells)
+        mapped = mapHeaders(this.#definition.columns, record.cells, {
+          delimiter: this.#definition.delimiter,
+        })
+        headerCount = record.cells.length
         continue
+      }
+
+      if (record.cells.length > headerCount) {
+        const extraHasValue = record.cells.slice(headerCount).some((cell) => cell.trim().length > 0)
+        if (extraHasValue) {
+          throw new E_SPREADSHEET_MALFORMED(
+            `Row ${record.rowNumber} has ${record.cells.length} columns, exceeding the ${headerCount} declared headers.`,
+            { rowNumber: record.rowNumber }
+          )
+        }
       }
 
       const raw = Object.create(null) as Record<ColumnKey, string>

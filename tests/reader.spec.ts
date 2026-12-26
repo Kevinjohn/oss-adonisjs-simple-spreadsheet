@@ -333,6 +333,57 @@ test.group('SimpleSpreadsheetReader & CSV parser', () => {
     ])
   })
 
+  test('rejects embedded NUL bytes across strings, byte streams, quoted cells and chunk boundaries', async ({
+    assert,
+  }) => {
+    // Unquoted string input
+    try {
+      parseCsvText('name,role\nAda,admin\nGrace,user\0\n')
+      assert.fail('Expected E_SPREADSHEET_MALFORMED for NUL byte')
+    } catch (error) {
+      assert.instanceOf(error, E_SPREADSHEET_MALFORMED)
+      assert.equal((error as InstanceType<typeof E_SPREADSHEET_MALFORMED>).status, 400)
+      assert.equal((error as InstanceType<typeof E_SPREADSHEET_MALFORMED>).rowNumber, 3)
+    }
+
+    // Quoted cell containing a NUL byte
+    try {
+      await SimpleSpreadsheetReader.fromString('name\n"Ada\0Lovelace"\n').toArray()
+      assert.fail('Expected E_SPREADSHEET_MALFORMED for quoted NUL byte')
+    } catch (error) {
+      assert.instanceOf(error, E_SPREADSHEET_MALFORMED)
+      assert.equal((error as InstanceType<typeof E_SPREADSHEET_MALFORMED>).rowNumber, 2)
+    }
+
+    // Binary buffer (e.g. UTF-16BE without BOM)
+    await assert.rejects(
+      () =>
+        SimpleSpreadsheetReader.fromBuffer(
+          Uint8Array.from([0x00, 0x6e, 0x00, 0x61, 0x00, 0x6d, 0x00, 0x65])
+        ).toArray(),
+      /NUL byte/
+    )
+
+    // Byte stream with NUL byte isolated on a chunk boundary after CR
+    async function* splitNulStream() {
+      yield Buffer.from('name\r', 'utf8')
+      yield Uint8Array.from([0x00])
+      yield Buffer.from('Ada\n', 'utf8')
+    }
+    try {
+      await SimpleSpreadsheetReader.fromStream(splitNulStream()).toArray()
+      assert.fail('Expected E_SPREADSHEET_MALFORMED for chunk-boundary NUL byte')
+    } catch (error) {
+      assert.instanceOf(error, E_SPREADSHEET_MALFORMED)
+      assert.equal((error as InstanceType<typeof E_SPREADSHEET_MALFORMED>).rowNumber, 2)
+    }
+
+    assert.throws(
+      () => SimpleSpreadsheetReader.fromString('a').delimiter('\0'),
+      InvalidArgumentsException
+    )
+  })
+
   test('rejects invalid developer options with InvalidArgumentsException', async ({ assert }) => {
     assert.throws(
       () => SimpleSpreadsheetReader.fromString('a').delimiter('::'),
