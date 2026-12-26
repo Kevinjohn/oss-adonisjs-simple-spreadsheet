@@ -1,16 +1,18 @@
 import { InvalidArgumentsException } from '@adonisjs/core/exceptions'
-import { assertValidDelimiter, parseCsvChunks, resolveSpreadsheetLimits } from './csv_parser.ts'
+import { csvDriver } from './csv_driver.ts'
+import { assertValidDelimiter, resolveSpreadsheetLimits } from './csv_parser.ts'
 import { E_SPREADSHEET_HEADERS, E_SPREADSHEET_MALFORMED } from './errors.ts'
-import { applyFormulaHandling, assertValidFormulaHandling } from './formula_protection.ts'
-import { type InternalCsvSource, normalizeCsvSource, openCsvSourceChunks } from './source.ts'
+import { assertValidFormulaHandling, readCell } from './formula_protection.ts'
+import { normalizeCsvSource } from './source.ts'
 import type {
   CsvReaderOptions,
   CsvRowRecord,
   CsvSourceInput,
   FormulaHandling,
   MultipartFileLike,
-  RawCsvRecord,
+  RawTabularRecord,
   SpreadsheetLimits,
+  TabularFormatDriver,
 } from './types.ts'
 
 /**
@@ -38,8 +40,20 @@ function assertNonNegativeSafeInteger(value: number, optionName: string): number
   return value
 }
 
+/** Validates a sheet selection against `driver`. */
+export function assertValidSheet(driver: TabularFormatDriver, sheet: number | string): void {
+  if (!driver.getSheetNames) {
+    throw new InvalidArgumentsException('Invalid sheet: this format has no sheets.')
+  }
+  if (typeof sheet === 'string' ? sheet.length === 0 : !Number.isSafeInteger(sheet) || sheet < 1) {
+    throw new InvalidArgumentsException(
+      'Invalid sheet: expected a sheet name or a 1-based sheet number.'
+    )
+  }
+}
+
 /**
- * Streaming, bounded CSV reader inspired by `spatie/simple-excel`'s `SimpleExcelReader`.
+ * Streaming, bounded spreadsheet reader (CSV by default) inspired by `spatie/simple-excel`'s `SimpleExcelReader`.
  * Yields rows lazily via `for await (const row of reader.rows())` without buffering the whole file.
  *
  * Note: Readers created with `fromStream()` wrap a single-pass async iterable; calling
@@ -60,7 +74,9 @@ function assertNonNegativeSafeInteger(value: number, optionName: string): number
  * ```
  */
 export class SimpleSpreadsheetReader {
-  #source: InternalCsvSource
+  #source: CsvSourceInput
+  #driver: TabularFormatDriver
+  #sheet: number | string | undefined
   #delimiter: string
   #limits: SpreadsheetLimits
   #formulaHandling: FormulaHandling
@@ -72,8 +88,9 @@ export class SimpleSpreadsheetReader {
   #takeCount: number | null = null
   #valueMapper: ((value: string, header: string) => string) | null = null
 
-  private constructor(source: InternalCsvSource, options: CsvReaderOptions = {}) {
+  private constructor(source: CsvSourceInput, options: CsvReaderOptions = {}) {
     this.#source = source
+    this.#driver = options.driver ?? csvDriver
     this.#delimiter = options.delimiter ?? ','
     assertValidDelimiter(this.#delimiter)
     this.#limits = options.limits ? { ...options.limits } : {}
@@ -83,7 +100,7 @@ export class SimpleSpreadsheetReader {
   }
 
   /**
-   * Opens a CSV reader from a UTF-8 string.
+   * Opens a reader from a UTF-8 string.
    *
    * @example
    * ```ts
@@ -94,11 +111,11 @@ export class SimpleSpreadsheetReader {
     if (typeof text !== 'string') {
       throw new InvalidArgumentsException('Invalid text: expected a string.')
     }
-    return new SimpleSpreadsheetReader({ kind: 'text', value: text }, options)
+    return new SimpleSpreadsheetReader(text, options)
   }
 
   /**
-   * Opens a CSV reader from a `Buffer` or `Uint8Array`.
+   * Opens a reader from a `Buffer` or `Uint8Array`.
    *
    * @example
    * ```ts
@@ -112,11 +129,11 @@ export class SimpleSpreadsheetReader {
     if (!(buffer instanceof Uint8Array)) {
       throw new InvalidArgumentsException('Invalid buffer: expected a Buffer or Uint8Array.')
     }
-    return new SimpleSpreadsheetReader({ kind: 'bytes', value: buffer }, options)
+    return new SimpleSpreadsheetReader(buffer, options)
   }
 
   /**
-   * Opens a CSV reader from any `Readable` or `AsyncIterable<string | Uint8Array>`.
+   * Opens a reader from any `Readable` or `AsyncIterable<string | Uint8Array>`.
    *
    * @example
    * ```ts
@@ -127,15 +144,14 @@ export class SimpleSpreadsheetReader {
     stream: AsyncIterable<string | Uint8Array>,
     options: CsvReaderOptions = {}
   ): SimpleSpreadsheetReader {
-    const normalized = normalizeCsvSource(stream)
-    if (normalized.kind !== 'iterable') {
+    if (normalizeCsvSource(stream).kind !== 'iterable') {
       throw new InvalidArgumentsException('Invalid stream: expected an AsyncIterable.')
     }
-    return new SimpleSpreadsheetReader(normalized, options)
+    return new SimpleSpreadsheetReader(stream, options)
   }
 
   /**
-   * Opens a CSV reader that lazily opens and closes a local file path per iteration.
+   * Opens a reader that lazily opens and closes a local file path per iteration.
    *
    * @example
    * ```ts
@@ -146,11 +162,11 @@ export class SimpleSpreadsheetReader {
     if (typeof filePath !== 'string' || filePath.trim().length === 0) {
       throw new InvalidArgumentsException('Invalid filePath: expected a non-empty file path.')
     }
-    return new SimpleSpreadsheetReader({ kind: 'file', path: filePath }, options)
+    return new SimpleSpreadsheetReader({ tmpPath: filePath }, options)
   }
 
   /**
-   * Opens a CSV reader from an AdonisJS `MultipartFile` (or any object exposing `tmpPath`).
+   * Opens a reader from an AdonisJS `MultipartFile` (or any object exposing `tmpPath`).
    *
    * @example
    * ```ts
@@ -161,17 +177,16 @@ export class SimpleSpreadsheetReader {
     file: MultipartFileLike,
     options: CsvReaderOptions = {}
   ): SimpleSpreadsheetReader {
-    const normalized = normalizeCsvSource(file)
-    if (normalized.kind !== 'multipart') {
+    if (normalizeCsvSource(file).kind !== 'multipart') {
       throw new InvalidArgumentsException(
         'Invalid file: expected a MultipartFile-compatible object.'
       )
     }
-    return new SimpleSpreadsheetReader(normalized, options)
+    return new SimpleSpreadsheetReader(file, options)
   }
 
   /**
-   * Opens a CSV reader from any supported `CsvSourceInput`.
+   * Opens a reader from any supported `CsvSourceInput`.
    *
    * @example
    * ```ts
@@ -179,7 +194,8 @@ export class SimpleSpreadsheetReader {
    * ```
    */
   static from(source: CsvSourceInput, options: CsvReaderOptions = {}): SimpleSpreadsheetReader {
-    return new SimpleSpreadsheetReader(normalizeCsvSource(source), options)
+    normalizeCsvSource(source)
+    return new SimpleSpreadsheetReader(source, options)
   }
 
   /**
@@ -194,6 +210,58 @@ export class SimpleSpreadsheetReader {
     assertValidDelimiter(char)
     this.#delimiter = char
     return this
+  }
+
+  /**
+   * Reads the sheet at a 1-based position instead of the first one. A position the workbook does
+   * not have throws `E_SPREADSHEET_MALFORMED` when reading starts.
+   *
+   * @example
+   * ```ts
+   * SimpleSpreadsheetReader.fromFile('/path/to/clients.xlsx', { driver: xlsxDriver() }).fromSheet(2)
+   * ```
+   */
+  fromSheet(position: number): this {
+    if (typeof position !== 'number') {
+      throw new InvalidArgumentsException('Invalid sheet: expected a 1-based sheet number.')
+    }
+    assertValidSheet(this.#driver, position)
+    this.#sheet = position
+    return this
+  }
+
+  /**
+   * Reads the sheet with this exact name instead of the first one. A name the workbook does not
+   * have throws `E_SPREADSHEET_MALFORMED` when reading starts.
+   *
+   * @example
+   * ```ts
+   * SimpleSpreadsheetReader.fromFile('/path/to/clients.xlsx', { driver: xlsxDriver() }).fromSheetName('Clients')
+   * ```
+   */
+  fromSheetName(name: string): this {
+    if (typeof name !== 'string') {
+      throw new InvalidArgumentsException('Invalid sheet: expected a sheet name.')
+    }
+    assertValidSheet(this.#driver, name)
+    this.#sheet = name
+    return this
+  }
+
+  /**
+   * Lists the sheet names in workbook order. Consumes the source, so follow it with `rows()` only on
+   * a replayable source (not `fromStream()`).
+   *
+   * @example
+   * ```ts
+   * const names = await reader.getSheetNames()
+   * ```
+   */
+  async getSheetNames(): Promise<string[]> {
+    if (!this.#driver.getSheetNames) {
+      throw new InvalidArgumentsException('Cannot list sheets: this format has no sheets.')
+    }
+    return this.#driver.getSheetNames(this.#source, this.#limits)
   }
 
   /**
@@ -287,7 +355,7 @@ export class SimpleSpreadsheetReader {
   }
 
   /**
-   * Overrides byte, row and column bounds for this reader.
+   * Overrides resource bounds for this reader.
    *
    * @example
    * ```ts
@@ -340,14 +408,20 @@ export class SimpleSpreadsheetReader {
     return this
   }
 
-  #parseHeaderCells(cells: readonly string[], rowNumber: number): string[] {
+  #read(countFirstRowAsHeader: boolean): AsyncIterable<RawTabularRecord> {
+    return this.#driver.read(this.#source, {
+      delimiter: this.#delimiter,
+      limits: this.#limits,
+      sheet: this.#sheet,
+      countFirstRowAsHeader,
+    })
+  }
+
+  #parseHeaderCells(record: RawTabularRecord): string[] {
     const resolved: string[] = []
     const seen = new Set<string>()
-    for (const [index, rawCell] of cells.entries()) {
-      const checked = applyFormulaHandling(rawCell, this.#formulaHandling, {
-        rowNumber,
-        column: `header[${index}]`,
-      })
+    for (const index of record.cells.keys()) {
+      const checked = readCell(record, index, this.#formulaHandling, `header[${index}]`)
       const header = this.#shouldNormalizeHeaders ? normalizeHeader(checked) : checked.trim()
       if (header.length > 0) {
         if (seen.has(header)) {
@@ -358,13 +432,13 @@ export class SimpleSpreadsheetReader {
       resolved.push(header)
     }
     if (resolved.every((header) => header.length === 0)) {
-      throw new E_SPREADSHEET_HEADERS('CSV file is missing a header row.')
+      throw new E_SPREADSHEET_HEADERS('The spreadsheet is missing a header row.')
     }
     return resolved
   }
 
   /**
-   * Streams raw RFC 4180 records without header mapping or formula checks.
+   * Streams raw records without header mapping or formula checks.
    *
    * @example
    * ```ts
@@ -373,12 +447,8 @@ export class SimpleSpreadsheetReader {
    * }
    * ```
    */
-  async *rawRecords(): AsyncGenerator<RawCsvRecord> {
-    yield* parseCsvChunks(openCsvSourceChunks(this.#source), {
-      delimiter: this.#delimiter,
-      limits: this.#limits,
-      countFirstRowAsHeader: this.#headerMode !== 'none',
-    })
+  async *rawRecords(): AsyncGenerator<RawTabularRecord> {
+    yield* this.#read(this.#headerMode !== 'none')
   }
 
   /**
@@ -393,11 +463,7 @@ export class SimpleSpreadsheetReader {
    */
   async *rows(): AsyncGenerator<CsvRowRecord> {
     const hasFileHeader = this.#headerMode !== 'none'
-    const stream = parseCsvChunks(openCsvSourceChunks(this.#source), {
-      delimiter: this.#delimiter,
-      limits: this.#limits,
-      countFirstRowAsHeader: hasFileHeader,
-    })
+    const stream = this.#read(hasFileHeader)
 
     let headers: string[] | null = this.#customHeaders
       ? this.#customHeaders.map((raw) =>
@@ -413,7 +479,7 @@ export class SimpleSpreadsheetReader {
         consumedFirst = true
         if (hasFileHeader) {
           if (this.#headerMode === 'read' && !headers) {
-            headers = this.#parseHeaderCells(record.cells, record.rowNumber)
+            headers = this.#parseHeaderCells(record)
           }
           if (this.#takeCount === 0) break
           continue
@@ -443,12 +509,8 @@ export class SimpleSpreadsheetReader {
       const data = Object.create(null) as Record<string, string>
       for (const [index, header] of rowHeaders.entries()) {
         if (!header) continue
-        const rawCell = record.cells[index] ?? ''
         // Check formula triggers BEFORE trimming so leading tabs/newlines/control chars are caught.
-        let value = applyFormulaHandling(rawCell, this.#formulaHandling, {
-          rowNumber: record.rowNumber,
-          column: header,
-        })
+        let value = readCell(record, index, this.#formulaHandling, header)
         if (this.#shouldTrimValues) value = value.trim()
         if (this.#valueMapper) value = this.#valueMapper(value, header)
         data[header] = value
@@ -493,13 +555,8 @@ export class SimpleSpreadsheetReader {
         this.#shouldNormalizeHeaders ? normalizeHeader(raw) : raw.trim()
       )
     }
-    const stream = parseCsvChunks(openCsvSourceChunks(this.#source), {
-      delimiter: this.#delimiter,
-      limits: this.#limits,
-      countFirstRowAsHeader: true,
-    })
-    for await (const record of stream) {
-      return this.#parseHeaderCells(record.cells, record.rowNumber)
+    for await (const record of this.#read(true)) {
+      return this.#parseHeaderCells(record)
     }
     return []
   }

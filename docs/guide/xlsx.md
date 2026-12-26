@@ -1,0 +1,151 @@
+# Excel workbooks (.xlsx)
+
+`xlsxDriver()` adds `.xlsx` support to the reader, writer and importer. It comes from its own entry
+point, so applications that only use CSV never load it, and it has no dependencies of its own.
+
+## Import an upload
+
+```ts
+import type { HttpContext } from '@adonisjs/core/http'
+import { defineImporter } from '@kevinjohn/adonisjs-simple-spreadsheet'
+import { xlsxDriver } from '@kevinjohn/adonisjs-simple-spreadsheet/xlsx'
+
+const clientsImporter = defineImporter({
+  driver: xlsxDriver(),
+  columns: {
+    name: { required: true, aliases: ['Company Name'] },
+    balance: { formulaHandling: 'allow' },
+  },
+})
+
+export default class ClientImportsController {
+  async store({ request, response }: HttpContext) {
+    const file = request.file('clients', { size: '2mb', extnames: ['xlsx'] })
+    if (!file || !file.isValid) return response.badRequest({ errors: file?.errors })
+
+    return clientsImporter.preview(file, undefined)
+  }
+}
+```
+
+The driver checks the file's content, not its name. An older `.xls` file, a password-protected
+workbook or a renamed CSV fails with `E_SPREADSHEET_MALFORMED` and a message that tells the user what
+to save instead.
+
+An importer reads one format. To accept both, share the definition and choose per upload:
+
+```ts
+const definition = { columns: { name: { required: true } } }
+const csvImporter = defineImporter(definition)
+const xlsxImporter = defineImporter({ ...definition, driver: xlsxDriver() })
+```
+
+## Read rows
+
+```ts
+import { SimpleSpreadsheetReader } from '@kevinjohn/adonisjs-simple-spreadsheet'
+import { xlsxDriver } from '@kevinjohn/adonisjs-simple-spreadsheet/xlsx'
+
+const reader = SimpleSpreadsheetReader.fromFile('/path/to/clients.xlsx', { driver: xlsxDriver() })
+
+await reader.getSheetNames() // ['Clients', 'Archive']
+
+for await (const row of reader.fromSheetName('Clients').rows()) {
+  console.log(row.rowNumber, row.data)
+}
+```
+
+The first worksheet is read by default. `fromSheet(2)` selects by position, starting at 1; an importer
+takes the same choice as `sheet: 2` or `sheet: 'Clients'`. Hidden worksheets count, chart sheets do not.
+
+Every value arrives as a string, as it does from CSV:
+
+| Cell               | Value                                                             |
+| ------------------ | ----------------------------------------------------------------- |
+| Text               | The text, without formatting                                      |
+| Number             | `'1234.5'`, without currency symbols, separators or percent signs |
+| Date               | `'2024-02-29'`, or `'2024-02-29T13:45:00'` when it has a time     |
+| Time of day        | `'13:45:00'`                                                      |
+| Elapsed (`[h]:mm`) | The number of days, such as `'1.5'`                               |
+| Boolean            | `'true'` or `'false'`                                             |
+| Error              | `'#N/A'`, `'#REF!'` and so on                                     |
+| Empty              | `''`; later cells keep their columns                              |
+
+## Formulas
+
+Formulas are never evaluated. `formulaHandling` decides what a formula cell returns:
+
+| Handling   | `=SUM(A1:A2)` with a stored result of `3`                        |
+| ---------- | ---------------------------------------------------------------- |
+| `'reject'` | `E_SPREADSHEET_FORMULA`, or a row error in an importer's preview |
+| `'escape'` | `"'=SUM(A1:A2)"`                                                 |
+| `'allow'`  | `'3'`, or `'=SUM(A1:A2)'` when the file has no stored result     |
+
+As with CSV, importers reject by default and the raw reader allows. The same check covers any text that
+starts like a formula, including negative numbers, so set `formulaHandling: 'allow'` on signed numeric
+columns.
+
+## Send a download
+
+```ts
+import type { HttpContext } from '@adonisjs/core/http'
+import { SimpleSpreadsheetWriter } from '@kevinjohn/adonisjs-simple-spreadsheet'
+import { xlsxDriver } from '@kevinjohn/adonisjs-simple-spreadsheet/xlsx'
+
+export default class ExportsController {
+  async index({ response }: HttpContext) {
+    SimpleSpreadsheetWriter.streamDownload(response, 'clients.xlsx', streamRows(), {
+      driver: xlsxDriver(),
+      headers: ['name', 'email'],
+      sheetName: 'Clients',
+    })
+  }
+}
+```
+
+Numbers and booleans keep their type, and text goes through `formulaHandling`, which escapes by
+default. No formula cell is ever written.
+
+For several sheets, use a writer:
+
+```ts
+const writer = SimpleSpreadsheetWriter.toFile('/tmp/report.xlsx', {
+  driver: xlsxDriver(),
+  sheetName: 'Clients',
+})
+await writer.addRows(clients)
+await writer.addNewSheet('Contacts')
+await writer.addRows(contacts)
+await writer.close()
+```
+
+Characters Excel forbids in a sheet name become `_`, and names are cut to 31 characters. A workbook is
+only complete after `close()`, so `toBuffer()` throws before it.
+
+## Limits
+
+A small `.xlsx` file can expand into a very large one. Reading stops with `E_SPREADSHEET_TOO_LARGE` as
+soon as any of these is passed:
+
+| Limit                  | Default | Applies to                                                            |
+| ---------------------- | ------- | --------------------------------------------------------------------- |
+| `maxBytes`             | 2 MiB   | The uploaded file                                                     |
+| `maxUncompressedBytes` | 20 MiB  | The decompressed archive, and separately the text its cells expand to |
+| `maxCompressionRatio`  | 100     | Each archive entry, once it has produced more than 64 KiB             |
+| `maxEntries`           | 256     | Files inside the archive                                              |
+| `maxSharedStrings`     | 100,000 | Distinct text values in the workbook                                  |
+| `maxRows`              | 10,000  | Data rows in the sheet                                                |
+| `maxColumns`           | 64      | Columns holding a value                                               |
+
+```ts
+reader.limits({ maxBytes: 5 * 1024 * 1024, maxUncompressedBytes: 60 * 1024 * 1024 })
+```
+
+Up to `maxBytes` of the file is held in memory; rows are read in small pieces. Document type and entity
+declarations, unsafe entry names, encrypted entries and damaged archives fail with
+`E_SPREADSHEET_MALFORMED`.
+
+## Not supported
+
+Legacy `.xls`, `.ods`, macros, password-protected workbooks, images, charts, pivot tables and cell
+formatting.

@@ -1,9 +1,20 @@
 # Simple Spreadsheet architecture decisions
 
-- **Zero runtime dependencies in v0.1.** RFC 4180 CSV reading, writing and dry-run importing need
-  no third-party runtime dependencies. Spreadsheet formats such as `.xlsx` are deferred to a
-  separate optional driver in v0.2 once the streaming contract is battle-tested in production; no
-  premature driver interface is locked into v0.1.
+- **Zero runtime dependencies.** CSV and `.xlsx` are both read and written with Node.js built-ins.
+  The `.xlsx` code covers tabular data only (values, sheet names and date formats), which keeps every
+  limit on decompression and XML under this package's control instead of behind a third-party parser.
+- **Formats are drivers.** `TabularFormatDriver` is the only thing the reader, writer and importer know
+  about a file format. CSV is the default driver; `xlsxDriver()` lives in the `./xlsx` entry point, so
+  CSV-only applications never load it. The caller always chooses the driver: content is verified
+  against it, and file extensions are ignored.
+- **Workbooks are buffered compressed, streamed decompressed.** A ZIP directory is at the end of the
+  file, so up to `maxBytes` of compressed input is held in memory. Entries are decompressed in small
+  chunks, and every limit is checked on the bytes produced, not on the sizes the archive declares.
+- **Formula cells keep both sides.** A driver returns the formula text as the cell and its stored result
+  beside it. `'reject'` and `'escape'` act on the formula, as they do for CSV; `'allow'` returns the
+  stored result. Nothing is ever evaluated.
+- **Dates are text.** Date cells become ISO-8601 strings, because Excel dates have no time zone. Elapsed
+  times (`[h]:mm`) and serials that are not real dates, such as Excel's 29 February 1900, stay numbers.
 - **Pull-driven HTTP download streaming.** AdonisJS 7 `response.stream(readable)` begins consuming
   the readable stream after the controller returns. `SimpleSpreadsheetWriter.streamDownload()` uses
   `Readable.from(asyncGenerator)` so rows are generated on demand with socket backpressure and

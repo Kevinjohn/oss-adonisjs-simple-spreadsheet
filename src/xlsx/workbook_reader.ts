@@ -1,0 +1,422 @@
+import { posix } from 'node:path'
+import { InvalidArgumentsException } from '@adonisjs/core/exceptions'
+import { resolveSpreadsheetLimits } from '../csv_parser.ts'
+import { debug } from '../debug.ts'
+import { E_SPREADSHEET_MALFORMED, E_SPREADSHEET_TOO_LARGE } from '../errors.ts'
+import { normalizeCsvSource, openCsvSourceChunks } from '../source.ts'
+import type {
+  CsvSourceInput,
+  RawTabularRecord,
+  SpreadsheetLimits,
+  TabularReadOptions,
+} from '../types.ts'
+import {
+  type DateKind,
+  classifyBuiltInFormat,
+  classifyFormatCode,
+  formatDateSerial,
+} from './dates.ts'
+import { parseXml, readXml } from './xml.ts'
+import { ZipArchive } from './zip_reader.ts'
+
+/** Row and column counts of an Excel sheet. */
+export const MAX_SHEET_ROWS = 1_048_576
+export const MAX_SHEET_COLUMNS = 16_384
+
+const WORKBOOK_PATH = 'xl/workbook.xml'
+const RELATIONSHIPS_PATH = 'xl/_rels/workbook.xml.rels'
+
+const ZIP_MAGIC = Buffer.from([0x50, 0x4b, 0x03, 0x04])
+const OLE2_MAGIC = Buffer.from([0xd0, 0xcf, 0x11, 0xe0])
+
+interface Workbook {
+  archive: ZipArchive
+  limits: Required<SpreadsheetLimits>
+  date1904: boolean
+  /** Worksheets in workbook order. */
+  sheets: Array<{ name: string; path: string }>
+  sharedStringsPath?: string
+  stylesPath?: string
+}
+
+/** Collects the source, which `maxBytes` keeps small: the ZIP directory is at the end of the file. */
+async function readSource(source: CsvSourceInput, maxBytes: number): Promise<Buffer> {
+  const chunks: Uint8Array[] = []
+  let size = 0
+  for await (const chunk of openCsvSourceChunks(normalizeCsvSource(source))) {
+    if (typeof chunk === 'string') {
+      throw new InvalidArgumentsException('Invalid .xlsx source: expected bytes, not a string.')
+    }
+    size += chunk.byteLength
+    if (size > maxBytes) {
+      debug('rejecting input exceeding maxBytes=%d', maxBytes)
+      throw new E_SPREADSHEET_TOO_LARGE(`Spreadsheet exceeds the ${maxBytes}-byte limit.`)
+    }
+    chunks.push(chunk)
+  }
+  return Buffer.concat(chunks)
+}
+
+function assertXlsxBytes(bytes: Buffer): void {
+  const magic = bytes.subarray(0, 4)
+  if (magic.equals(ZIP_MAGIC)) return
+  // Excel also wraps password-protected .xlsx files in the legacy container.
+  throw new E_SPREADSHEET_MALFORMED(
+    magic.equals(OLE2_MAGIC)
+      ? 'This is a legacy .xls or password-protected workbook. Save it without a password as .xlsx or CSV UTF-8.'
+      : 'This file is not an .xlsx workbook.'
+  )
+}
+
+async function openWorkbook(
+  source: CsvSourceInput,
+  options?: SpreadsheetLimits
+): Promise<Workbook> {
+  const limits = resolveSpreadsheetLimits(options)
+  const bytes = await readSource(source, limits.maxBytes)
+  assertXlsxBytes(bytes)
+  const archive = new ZipArchive(bytes, limits)
+  if (!archive.has(WORKBOOK_PATH)) {
+    throw new E_SPREADSHEET_MALFORMED('This file is not an .xlsx workbook.')
+  }
+
+  let date1904 = false
+  const declared: Array<{ name: string; relationshipId: string }> = []
+  await readXml(archive.read(WORKBOOK_PATH), {
+    open(name, attributes, parent) {
+      if (name === 'workbookPr' && parent === 'workbook') {
+        date1904 = ['1', 'true'].includes(attributes.get('date1904') ?? '')
+      } else if (name === 'sheet' && parent === 'sheets') {
+        const relationshipId = [...attributes].find(([key]) => key.endsWith(':id'))?.[1]
+        declared.push({ name: attributes.get('name') ?? '', relationshipId: relationshipId ?? '' })
+      }
+    },
+  })
+
+  const relationships = new Map<string, { type: string; path: string }>()
+  await readXml(archive.read(RELATIONSHIPS_PATH), {
+    open(name, attributes) {
+      if (name !== 'Relationship') return
+      const target = attributes.get('Target') ?? ''
+      relationships.set(attributes.get('Id') ?? '', {
+        type: posix.basename(attributes.get('Type') ?? ''),
+        path: target.startsWith('/') ? target.slice(1) : posix.join('xl', target),
+      })
+    },
+  })
+
+  const findPath = (type: string) =>
+    [...relationships.values()].find((relationship) => relationship.type === type)?.path
+  return {
+    archive,
+    limits,
+    date1904,
+    sheets: declared.flatMap(({ name, relationshipId }) => {
+      const relationship = relationships.get(relationshipId)
+      // Chart sheets and macro sheets have no rows.
+      return relationship?.type === 'worksheet' ? [{ name, path: relationship.path }] : []
+    }),
+    sharedStringsPath: findPath('sharedStrings'),
+    stylesPath: findPath('styles'),
+  }
+}
+
+/** Decodes the `_xHHHH_` form Excel uses for characters XML cannot hold. */
+function decodeEscapes(value: string): string {
+  if (!value.includes('_x')) return value
+  return value.replace(/_x([0-9a-f]{4})_/gi, (_, hex: string) =>
+    String.fromCharCode(Number.parseInt(hex, 16))
+  )
+}
+
+/** True for `<t>` elements holding cell text, which leaves out phonetic guides (`<rPh>`). */
+function isStringText(name: string, parent: string, container: string): boolean {
+  return name === 't' && (parent === container || parent === 'r')
+}
+
+async function readSharedStrings({ archive, limits, sharedStringsPath }: Workbook) {
+  const strings: string[] = []
+  if (sharedStringsPath === undefined) return strings
+  let current = ''
+  let isCapturing = false
+  await readXml(archive.read(sharedStringsPath), {
+    open(name, _attributes, parent) {
+      if (name === 'si') current = ''
+      isCapturing = isStringText(name, parent, 'si')
+    },
+    text(value) {
+      if (isCapturing) current += value
+    },
+    close(name) {
+      isCapturing = false
+      if (name !== 'si') return
+      if (strings.length >= limits.maxSharedStrings) {
+        debug('rejecting workbook exceeding maxSharedStrings=%d', limits.maxSharedStrings)
+        throw new E_SPREADSHEET_TOO_LARGE(
+          `Spreadsheet exceeds the ${limits.maxSharedStrings}-shared-string limit.`
+        )
+      }
+      strings.push(decodeEscapes(current))
+    },
+  })
+  return strings
+}
+
+/** Lists, by cell style index, which styles display a date or time. */
+async function readDateStyles({ archive, stylesPath }: Workbook): Promise<Array<DateKind | null>> {
+  const styles: Array<DateKind | null> = []
+  if (stylesPath === undefined) return styles
+  const custom = new Map<number, DateKind | null>()
+  await readXml(archive.read(stylesPath), {
+    open(name, attributes, parent) {
+      const id = Number(attributes.get('numFmtId') ?? 0)
+      if (name === 'numFmt' && parent === 'numFmts') {
+        custom.set(id, classifyFormatCode(attributes.get('formatCode') ?? ''))
+      } else if (name === 'xf' && parent === 'cellXfs') {
+        styles.push(custom.has(id) ? custom.get(id)! : classifyBuiltInFormat(id))
+      }
+    },
+  })
+  return styles
+}
+
+function parseCellReference(reference: string): { column: number; row: number } | null {
+  const match = /^([A-Z]{1,3})([1-9]\d{0,6})$/.exec(reference)
+  if (!match) return null
+  let column = 0
+  for (const letter of match[1]) column = column * 26 + letter.charCodeAt(0) - 64
+  return column > MAX_SHEET_COLUMNS ? null : { column: column - 1, row: Number(match[2]) }
+}
+
+/** Turns worksheet XML events into records. */
+class SheetRecords {
+  readonly #workbook: Workbook
+  readonly #strings: readonly string[]
+  readonly #dateStyles: ReadonlyArray<DateKind | null>
+  readonly #countFirstRowAsHeader: boolean
+  #ready: RawTabularRecord[] = []
+  #emittedCount = 0
+  #expandedCharacters = 0
+
+  #rowNumber = 0
+  #cells: string[] = []
+  #cachedValues = new Map<number, string>()
+
+  #column = -1
+  #type = 'n'
+  #style = 0
+  #value: string | null = null
+  #formula: string | null = null
+  #capturing: 'value' | 'formula' | null = null
+
+  constructor(
+    workbook: Workbook,
+    strings: readonly string[],
+    dateStyles: ReadonlyArray<DateKind | null>,
+    countFirstRowAsHeader: boolean
+  ) {
+    this.#workbook = workbook
+    this.#strings = strings
+    this.#dateStyles = dateStyles
+    this.#countFirstRowAsHeader = countFirstRowAsHeader
+  }
+
+  /** Returns the records completed since the last call. */
+  take(): RawTabularRecord[] {
+    const ready = this.#ready
+    this.#ready = []
+    return ready
+  }
+
+  #malformed(detail: string): Error {
+    return new E_SPREADSHEET_MALFORMED(`Row ${this.#rowNumber} ${detail}.`, {
+      rowNumber: this.#rowNumber,
+    })
+  }
+
+  #tooLarge(message: string): Error {
+    debug('rejecting row %d: %s', this.#rowNumber, message)
+    return new E_SPREADSHEET_TOO_LARGE(message, { rowNumber: this.#rowNumber })
+  }
+
+  #openRow(reference: string | undefined): void {
+    const previous = this.#rowNumber
+    this.#rowNumber = reference === undefined ? previous + 1 : Number(reference)
+    if (
+      !Number.isSafeInteger(this.#rowNumber) ||
+      this.#rowNumber <= previous ||
+      this.#rowNumber > MAX_SHEET_ROWS
+    ) {
+      throw new E_SPREADSHEET_MALFORMED(`The row after row ${previous} has an invalid number.`, {
+        rowNumber: previous + 1,
+      })
+    }
+    this.#cells = []
+    this.#cachedValues = new Map()
+    this.#column = -1
+  }
+
+  #openCell(attributes: ReadonlyMap<string, string>): void {
+    const reference = attributes.get('r')
+    const previous = this.#column
+    if (reference === undefined) {
+      this.#column = previous + 1
+    } else {
+      const position = parseCellReference(reference)
+      if (!position || position.row !== this.#rowNumber || position.column <= previous) {
+        throw this.#malformed('has a cell in the wrong position')
+      }
+      this.#column = position.column
+    }
+    this.#type = attributes.get('t') ?? 'n'
+    this.#style = Number(attributes.get('s') ?? 0)
+    this.#value = null
+    this.#formula = null
+  }
+
+  #readNumber(raw: string): string {
+    const number = Number(raw)
+    if (!Number.isFinite(number)) throw this.#malformed('has an invalid number')
+    const kind = this.#dateStyles[this.#style]
+    const date = kind ? formatDateSerial(number, kind, this.#workbook.date1904) : null
+    return date ?? String(number)
+  }
+
+  #readValue(raw: string): string {
+    switch (this.#type) {
+      case 'n':
+        return this.#readNumber(raw.trim())
+      case 's': {
+        const text = /^\s*\d+\s*$/.test(raw) ? this.#strings[Number(raw)] : undefined
+        if (text === undefined) throw this.#malformed('refers to a missing shared string')
+        return text
+      }
+      case 'b':
+        if (raw.trim() === '1') return 'true'
+        if (raw.trim() === '0') return 'false'
+        throw this.#malformed('has an invalid boolean')
+      case 'str':
+      case 'inlineStr':
+        return decodeEscapes(raw)
+      // ISO-8601 dates and error values such as #N/A are already text.
+      case 'd':
+      case 'e':
+        return raw
+      default:
+        throw this.#malformed('has a cell of an unknown type')
+    }
+  }
+
+  #closeCell(): void {
+    // Some writers put an empty <v> in cells that have no value, or a formula with no result yet.
+    if (this.#type !== 'str' && this.#type !== 'inlineStr' && this.#value?.trim() === '') {
+      this.#value = null
+    }
+    const value = this.#value === null ? '' : this.#readValue(this.#value)
+    const cell = this.#formula === null ? value : `=${this.#formula}`
+    if (cell === '') return
+
+    const { maxColumns, maxUncompressedBytes } = this.#workbook.limits
+    if (this.#column >= maxColumns) {
+      throw this.#tooLarge(`Row ${this.#rowNumber} exceeds the ${maxColumns}-column limit.`)
+    }
+    // One long shared string can be repeated by every cell, so count the text cells expand to.
+    this.#expandedCharacters += cell.length + value.length
+    if (this.#expandedCharacters > maxUncompressedBytes) {
+      throw this.#tooLarge(`Cell text exceeds the ${maxUncompressedBytes}-character limit.`)
+    }
+    if (cell.includes('\0') || value.includes('\0')) throw this.#malformed('contains a NUL byte')
+
+    while (this.#cells.length < this.#column) this.#cells.push('')
+    this.#cells.push(cell)
+    if (this.#formula !== null && this.#value !== null) {
+      this.#cachedValues.set(this.#column, value)
+    }
+  }
+
+  #closeRow(): void {
+    if (this.#cells.every((cell) => cell.trim().length === 0)) return
+    this.#emittedCount += 1
+    const dataRows = this.#countFirstRowAsHeader ? this.#emittedCount - 1 : this.#emittedCount
+    const { maxRows } = this.#workbook.limits
+    if (dataRows > maxRows) throw this.#tooLarge(`Spreadsheet exceeds the ${maxRows}-row limit.`)
+    this.#ready.push({
+      rowNumber: this.#rowNumber,
+      cells: this.#cells,
+      ...(this.#cachedValues.size > 0 && { cachedValues: this.#cachedValues }),
+    })
+  }
+
+  open(name: string, attributes: ReadonlyMap<string, string>, parent: string): void {
+    this.#capturing = null
+    if (name === 'row' && parent === 'sheetData') {
+      this.#openRow(attributes.get('r'))
+    } else if (name === 'c' && parent === 'row') {
+      this.#openCell(attributes)
+    } else if (name === 'f' && parent === 'c') {
+      this.#capturing = 'formula'
+      this.#formula = ''
+    } else if (
+      (name === 'v' && parent === 'c') ||
+      (this.#type === 'inlineStr' && isStringText(name, parent, 'is'))
+    ) {
+      this.#capturing = 'value'
+      this.#value ??= ''
+    }
+  }
+
+  text(value: string): void {
+    if (this.#capturing === 'value') this.#value += value
+    if (this.#capturing === 'formula') this.#formula += value
+  }
+
+  close(name: string, parent: string): void {
+    this.#capturing = null
+    if (name === 'c' && parent === 'row') this.#closeCell()
+    if (name === 'row' && parent === 'sheetData') this.#closeRow()
+  }
+}
+
+function selectSheet({ sheets }: Workbook, selection: number | string) {
+  const sheet =
+    typeof selection === 'number'
+      ? sheets[selection - 1]
+      : sheets.find(({ name }) => name === selection)
+  if (!sheet) {
+    throw new E_SPREADSHEET_MALFORMED(
+      typeof selection === 'number'
+        ? `The workbook has no sheet number ${selection}.`
+        : `The workbook has no sheet named "${selection}".`
+    )
+  }
+  return sheet
+}
+
+/** Streams the rows of one worksheet. */
+export async function* readWorksheet(
+  source: CsvSourceInput,
+  options: TabularReadOptions = {}
+): AsyncGenerator<RawTabularRecord> {
+  const workbook = await openWorkbook(source, options.limits)
+  const sheet = selectSheet(workbook, options.sheet ?? 1)
+  const strings = await readSharedStrings(workbook)
+  const dateStyles = await readDateStyles(workbook)
+  const records = new SheetRecords(
+    workbook,
+    strings,
+    dateStyles,
+    options.countFirstRowAsHeader ?? true
+  )
+  for await (const progress of parseXml(workbook.archive.read(sheet.path), records)) {
+    yield* progress.take()
+  }
+}
+
+/** Lists worksheet names in workbook order. */
+export async function readSheetNames(
+  source: CsvSourceInput,
+  limits?: SpreadsheetLimits
+): Promise<string[]> {
+  const { sheets } = await openWorkbook(source, limits)
+  return sheets.map(({ name }) => name)
+}

@@ -1,6 +1,6 @@
 import { InvalidArgumentsException } from '@adonisjs/core/exceptions'
-import { assertValidDelimiter, parseCsvChunks, resolveSpreadsheetLimits } from './csv_parser.ts'
-import { formatCsvRow } from './csv_writer.ts'
+import { csvDriver, formatCsvRow } from './csv_driver.ts'
+import { assertValidDelimiter, resolveSpreadsheetLimits } from './csv_parser.ts'
 import {
   E_SPREADSHEET_FORMULA,
   E_SPREADSHEET_HEADERS,
@@ -8,9 +8,8 @@ import {
   E_SPREADSHEET_ROW_VALIDATION,
   E_SPREADSHEET_VALIDATION,
 } from './errors.ts'
-import { applyFormulaHandling, assertValidFormulaHandling } from './formula_protection.ts'
-import { normalizeHeader } from './reader.ts'
-import { normalizeCsvSource, openCsvSourceChunks } from './source.ts'
+import { assertValidFormulaHandling, readCell } from './formula_protection.ts'
+import { assertValidSheet, normalizeHeader } from './reader.ts'
 import type {
   ClassifyDecision,
   ColumnDefinition,
@@ -136,7 +135,7 @@ export function mapHeaders<TColumns extends Record<string, ColumnDefinition>>(
 
   if (matchedCount === 0) {
     throw new E_SPREADSHEET_HEADERS(
-      'CSV header row did not match any expected column in this importer.'
+      'The header row did not match any expected column in this importer.'
     )
   }
 
@@ -243,6 +242,9 @@ export class CsvImporter<
       assertValidDelimiter(definition.delimiter)
     }
     resolveSpreadsheetLimits(definition.limits)
+    if (definition.sheet !== undefined) {
+      assertValidSheet(definition.driver ?? csvDriver, definition.sheet)
+    }
     const formulaHandling = definition.formulaHandling ?? 'reject'
     assertValidFormulaHandling(formulaHandling)
     buildAliasIndex(definition.columns)
@@ -254,8 +256,8 @@ export class CsvImporter<
 
   async #evaluate(source: CsvSourceInput, context: TContext) {
     type ColumnKey = Extract<keyof TColumns, string>
-    const normalizedSource = normalizeCsvSource(source)
-    const stream = parseCsvChunks(openCsvSourceChunks(normalizedSource), {
+    const stream = (this.#definition.driver ?? csvDriver).read(source, {
+      sheet: this.#definition.sheet,
       delimiter: this.#definition.delimiter,
       limits: this.#definition.limits,
       countFirstRowAsHeader: true,
@@ -292,17 +294,13 @@ export class CsvImporter<
       const formulaErrors: string[] = []
       for (const key of this.#columnKeys) {
         const index = Object.hasOwn(mapped.columns, key) ? mapped.columns[key] : undefined
-        const cell = index === undefined ? '' : (record.cells[index] ?? '')
         const columnHandling =
           this.#definition.columns[key]?.formulaHandling ?? this.#formulaHandling
         try {
-          raw[key] = applyFormulaHandling(cell, columnHandling, {
-            rowNumber: record.rowNumber,
-            column: key,
-          })
+          raw[key] = index === undefined ? '' : readCell(record, index, columnHandling, key)
         } catch (error) {
           if (error instanceof E_SPREADSHEET_FORMULA) {
-            raw[key] = cell
+            raw[key] = record.cells[index!] ?? ''
             formulaErrors.push(error.message)
           } else {
             throw error
@@ -386,7 +384,7 @@ export class CsvImporter<
     }
 
     if (!mapped) {
-      throw new E_SPREADSHEET_HEADERS('CSV file is empty or missing a header row.')
+      throw new E_SPREADSHEET_HEADERS('The spreadsheet is empty or missing a header row.')
     }
 
     return {

@@ -7,7 +7,6 @@ import type { CsvSourceInput, MultipartFileLike } from './types.ts'
 export type InternalCsvSource =
   | { kind: 'text'; value: string }
   | { kind: 'bytes'; value: Uint8Array }
-  | { kind: 'file'; path: string }
   | { kind: 'multipart'; file: MultipartFileLike }
   | { kind: 'iterable'; iterable: AsyncIterable<string | Uint8Array> }
 
@@ -47,17 +46,6 @@ export async function* openCsvSourceChunks(
   }
   if (source.kind === 'bytes') {
     yield source.value
-    return
-  }
-  if (source.kind === 'file') {
-    const stream = createReadStream(source.path)
-    try {
-      for await (const chunk of stream) {
-        yield chunk as Buffer
-      }
-    } finally {
-      stream.destroy()
-    }
     return
   }
   if (source.kind === 'multipart') {

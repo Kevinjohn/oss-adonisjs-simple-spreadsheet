@@ -1,0 +1,190 @@
+import { crc32, createInflateRaw } from 'node:zlib'
+import { debug } from '../debug.ts'
+import { E_SPREADSHEET_MALFORMED, E_SPREADSHEET_TOO_LARGE } from '../errors.ts'
+import type { SpreadsheetLimits } from '../types.ts'
+
+const LOCAL_HEADER = 0x04034b50
+const CENTRAL_HEADER = 0x02014b50
+const END_OF_CENTRAL_DIRECTORY = 0x06054b50
+const LOCAL_HEADER_SIZE = 30
+const CENTRAL_HEADER_SIZE = 46
+const END_RECORD_SIZE = 22
+const MAX_COMMENT_SIZE = 0xffff
+
+const STORED = 0
+const DEFLATED = 8
+const ENCRYPTED_FLAG = 0x1
+
+/** Small entries can exceed the ratio harmlessly, so it applies only above this output size. */
+const RATIO_FLOOR_BYTES = 64 * 1024
+
+interface ZipEntry {
+  name: string
+  method: number
+  crc: number
+  compressedSize: number
+  uncompressedSize: number
+  offset: number
+}
+
+function malformed(detail: string, cause?: unknown): Error {
+  return new E_SPREADSHEET_MALFORMED(`The .xlsx archive is corrupt: ${detail}.`, { cause })
+}
+
+function findEndRecord(bytes: Buffer): number {
+  const lowest = Math.max(0, bytes.length - END_RECORD_SIZE - MAX_COMMENT_SIZE)
+  for (let at = bytes.length - END_RECORD_SIZE; at >= lowest; at -= 1) {
+    if (
+      bytes.readUInt32LE(at) === END_OF_CENTRAL_DIRECTORY &&
+      at + END_RECORD_SIZE + bytes.readUInt16LE(at + 20) === bytes.length
+    ) {
+      return at
+    }
+  }
+  throw malformed('it has no central directory')
+}
+
+function assertSafeEntryName(name: string): void {
+  if (
+    name.length === 0 ||
+    name.startsWith('/') ||
+    name.includes('\\') ||
+    name.includes('\0') ||
+    name.split('/').includes('..')
+  ) {
+    throw malformed('it contains an unsafe entry name')
+  }
+}
+
+/**
+ * Read-only view of a ZIP archive already held in memory (its size is bounded by `maxBytes`).
+ * Entries are only decompressed when read, one bounded chunk at a time.
+ */
+export class ZipArchive {
+  readonly #bytes: Buffer
+  readonly #limits: Required<SpreadsheetLimits>
+  // Part names are case-insensitive in Office files.
+  readonly #entries = new Map<string, ZipEntry>()
+  #inflatedBytes = 0
+
+  constructor(bytes: Buffer, limits: Required<SpreadsheetLimits>) {
+    this.#bytes = bytes
+    this.#limits = limits
+    this.#readDirectory()
+  }
+
+  #readDirectory(): void {
+    const bytes = this.#bytes
+    const end = findEndRecord(bytes)
+    const count = bytes.readUInt16LE(end + 10)
+    if (count > this.#limits.maxEntries) {
+      debug('rejecting archive with %d entries', count)
+      throw new E_SPREADSHEET_TOO_LARGE(
+        `The .xlsx archive exceeds the ${this.#limits.maxEntries}-entry limit.`
+      )
+    }
+
+    let at = bytes.readUInt32LE(end + 16)
+    let declaredBytes = 0
+    for (let index = 0; index < count; index += 1) {
+      if (at + CENTRAL_HEADER_SIZE > end || bytes.readUInt32LE(at) !== CENTRAL_HEADER) {
+        throw malformed('its central directory is damaged')
+      }
+      const nameEnd = at + CENTRAL_HEADER_SIZE + bytes.readUInt16LE(at + 28)
+      if (nameEnd > end) throw malformed('its central directory is damaged')
+      const name = bytes.toString('utf8', at + CENTRAL_HEADER_SIZE, nameEnd)
+      assertSafeEntryName(name)
+
+      if (bytes.readUInt16LE(at + 8) & ENCRYPTED_FLAG) {
+        throw new E_SPREADSHEET_MALFORMED(
+          'Password-protected workbooks are not supported. Remove the password and save it again.'
+        )
+      }
+
+      const entry: ZipEntry = {
+        name,
+        method: bytes.readUInt16LE(at + 10),
+        crc: bytes.readUInt32LE(at + 16),
+        compressedSize: bytes.readUInt32LE(at + 20),
+        uncompressedSize: bytes.readUInt32LE(at + 24),
+        offset: bytes.readUInt32LE(at + 42),
+      }
+      const key = name.toLowerCase()
+      if (this.#entries.has(key)) throw malformed('it contains the same entry twice')
+      this.#entries.set(key, entry)
+      declaredBytes += entry.uncompressedSize
+      at = nameEnd + bytes.readUInt16LE(at + 30) + bytes.readUInt16LE(at + 32)
+    }
+    // Refuse early on what the archive admits to; `read()` enforces the real size.
+    if (declaredBytes > this.#limits.maxUncompressedBytes) this.#refuseExpansion()
+  }
+
+  #refuseExpansion(): never {
+    debug('rejecting archive exceeding maxUncompressedBytes=%d', this.#limits.maxUncompressedBytes)
+    throw new E_SPREADSHEET_TOO_LARGE(
+      `The .xlsx archive exceeds the ${this.#limits.maxUncompressedBytes}-byte decompressed limit.`
+    )
+  }
+
+  /** Reports whether the archive contains `name`. */
+  has(name: string): boolean {
+    return this.#entries.has(name.toLowerCase())
+  }
+
+  #locateData(entry: ZipEntry): Buffer {
+    const bytes = this.#bytes
+    const { offset } = entry
+    if (offset + LOCAL_HEADER_SIZE > bytes.length || bytes.readUInt32LE(offset) !== LOCAL_HEADER) {
+      throw malformed(`"${entry.name}" is damaged`)
+    }
+    const start =
+      offset + LOCAL_HEADER_SIZE + bytes.readUInt16LE(offset + 26) + bytes.readUInt16LE(offset + 28)
+    const stop = start + entry.compressedSize
+    if (stop > bytes.length) throw malformed(`"${entry.name}" is truncated`)
+    return bytes.subarray(start, stop)
+  }
+
+  async *#decompress(entry: ZipEntry, data: Buffer): AsyncGenerator<Buffer> {
+    if (entry.method === STORED) {
+      yield data
+      return
+    }
+    if (entry.method !== DEFLATED) {
+      throw malformed(`"${entry.name}" uses an unsupported compression method`)
+    }
+    const inflate = createInflateRaw()
+    inflate.end(data)
+    try {
+      yield* inflate
+    } catch (error) {
+      throw malformed(`"${entry.name}" cannot be decompressed`, error)
+    }
+  }
+
+  /** Streams the decompressed bytes of `name`, enforcing every expansion limit as they appear. */
+  async *read(name: string): AsyncGenerator<Buffer> {
+    const entry = this.#entries.get(name.toLowerCase())
+    if (!entry) throw malformed(`"${name}" is missing`)
+
+    const data = this.#locateData(entry)
+    const ratioLimit = Math.max(RATIO_FLOOR_BYTES, data.length * this.#limits.maxCompressionRatio)
+    let size = 0
+    let checksum = 0
+    for await (const chunk of this.#decompress(entry, data)) {
+      size += chunk.length
+      this.#inflatedBytes += chunk.length
+      if (this.#inflatedBytes > this.#limits.maxUncompressedBytes) this.#refuseExpansion()
+      if (size > ratioLimit) {
+        debug('rejecting entry %s exceeding its compression ratio', entry.name)
+        throw new E_SPREADSHEET_TOO_LARGE(
+          `The .xlsx archive exceeds the ${this.#limits.maxCompressionRatio}:1 compression ratio limit.`
+        )
+      }
+      checksum = crc32(chunk, checksum)
+      yield chunk
+    }
+    if (size !== entry.uncompressedSize || checksum !== entry.crc) {
+      throw malformed(`"${entry.name}" does not match its checksum`)
+    }
+  }
+}

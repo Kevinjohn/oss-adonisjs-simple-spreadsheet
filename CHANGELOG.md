@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Read, write and import `.xlsx` workbooks with `xlsxDriver()` from the new `./xlsx` entry point, passed as `driver` to `SimpleSpreadsheetReader`, `SimpleSpreadsheetWriter` or `defineImporter`. It has no runtime dependencies, and applications that only use CSV do not load it. See the [`.xlsx` guide](docs/guide/xlsx.md).
+- Choose a sheet with `fromSheet()`, `fromSheetName()` or the importer's `sheet` option, and list them with `getSheetNames()`. Write several with `sheetName` and `addNewSheet()`.
+- `SpreadsheetLimits` accepts `maxUncompressedBytes`, `maxCompressionRatio`, `maxEntries` and `maxSharedStrings`, which apply to `.xlsx` only.
+- `./types` exports `TabularFormatDriver`, the contract behind the built-in CSV format and `xlsxDriver()`.
+
+### Changed
+
+- `SimpleSpreadsheetWriter.toFile()` checks its options before it opens the file, so an invalid option no longer truncates an existing file.
+- Header error messages no longer say "CSV", because the same checks now cover `.xlsx`. Error codes are unchanged.
+
 ## 0.1.1 - 2026-12-26
 
 First published release. Version 0.1.0 was prepared but never published. Its
