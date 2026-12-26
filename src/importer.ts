@@ -273,8 +273,14 @@ export class CsvImporter<
 
     for await (const record of stream) {
       if (!mapped) {
-        mapped = mapHeaders(this.#definition.columns, record.cells, {
-          delimiter: this.#definition.delimiter,
+        // A formula used as a header maps by its stored result only where formulas are allowed.
+        const headers =
+          this.#formulaHandling === 'allow'
+            ? record.cells.map((cell, index) => record.cachedValues?.get(index) ?? cell)
+            : record.cells
+        mapped = mapHeaders(this.#definition.columns, headers, {
+          // Any delimiter but the default turns off the advice about semicolons, which is for CSV.
+          delimiter: this.#definition.driver ? '\t' : this.#definition.delimiter,
         })
         headerCount = record.cells.length
         continue

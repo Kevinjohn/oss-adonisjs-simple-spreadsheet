@@ -6,7 +6,8 @@ import type { Readable } from 'node:stream'
  *
  * - `'reject'`: throw or report `E_SPREADSHEET_FORMULA` when a trigger is encountered.
  * - `'escape'`: prefix the cell with a single quote (`'`) so spreadsheets render it as literal text.
- * - `'allow'`: leave the cell untouched.
+ * - `'allow'`: leave the cell untouched. An `.xlsx` formula cell gives its stored result, or its
+ *   formula text when the file has none.
  */
 export type FormulaHandling = 'reject' | 'escape' | 'allow'
 
@@ -30,7 +31,7 @@ export interface SpreadsheetLimits {
   maxCompressionRatio?: number
   /** `.xlsx` only: maximum number of archive entries. Defaults to 256. */
   maxEntries?: number
-  /** `.xlsx` only: maximum number of shared strings. Defaults to 100_000. */
+  /** `.xlsx` only: maximum number of entries in the shared string table. Defaults to 100_000. */
   maxSharedStrings?: number
 }
 
@@ -119,7 +120,10 @@ export interface TabularRowContext {
   columns?: readonly string[]
 }
 
-/** Writes one file. Each method returns the output that is ready, which may be empty. */
+/**
+ * Writes one file. Each method returns the output that is ready, which may be empty. Returned bytes
+ * belong to the writer from then on, so an encoder must not reuse their buffer.
+ */
 export interface TabularEncoder {
   /**
    * Encodes one row. The encoder applies `formulaHandling` to every text cell itself, with
@@ -127,7 +131,10 @@ export interface TabularEncoder {
    * throws.
    */
   writeRow(cells: readonly CsvCellInput[], context: TabularRowContext): string | Uint8Array
-  /** Ends the current sheet and starts another. Absent for formats without sheets. */
+  /**
+   * Ends the current sheet and starts another. Absent for formats without sheets, for which the
+   * writer refuses both `addNewSheet()` and the `sheetName` option.
+   */
   addSheet?(name: string): string | Uint8Array
   /** Completes the file. Absent for formats that are complete after every row. */
   finish?(): string | Uint8Array
@@ -144,7 +151,10 @@ export interface TabularFormatDriver {
    * every default filled in.
    */
   read(source: CsvSourceInput, options?: TabularReadOptions): AsyncIterable<RawTabularRecord>
-  /** Lists sheet names in workbook order. Absent for formats without sheets. */
+  /**
+   * Lists sheet names in workbook order. Absent for formats without sheets, for which readers and
+   * importers refuse every sheet selection.
+   */
   getSheetNames?(source: CsvSourceInput, limits?: SpreadsheetLimits): Promise<string[]>
   /** Starts one output file. */
   createEncoder(options: Required<Omit<CsvWriterOptions, 'driver'>>): TabularEncoder

@@ -19,17 +19,19 @@ export function classifyBuiltInFormat(id: number): DateKind | null {
   return BUILT_IN_KINDS.get(id) ?? null
 }
 
-/** Classifies a custom format code. Elapsed-time formats (`[h]:mm`) are durations, not dates. */
+/**
+ * Classifies a custom format code by its first section, the one for positive numbers. Elapsed-time
+ * formats (`[h]:mm`) are durations, not dates, and a format that depends on a condition
+ * (`[>=100]yyyy;0`) is left alone because it does not always show a date.
+ */
 export function classifyFormatCode(code: string): DateKind | null {
-  let isElapsed = false
-  const pattern = code
+  const [pattern] = code
     // Quoted text, escaped and padding characters, and bracketed colours, locales or conditions.
-    .replace(/"[^"]*"?|\\.|_.|\*.|\[[^\]]*\]?/g, (part) => {
-      if (/^\[(?:h+|m+|s+)\]$/i.test(part)) isElapsed = true
-      return ''
-    })
-    .split(';', 1)[0]
-  if (isElapsed) return null
+    .replace(/"[^"]*"?|\\.|_.|\*.|\[[^\]]*\]?/g, (part) =>
+      /^\[(?:h+\]|m+\]|s+\]|[<>=])/i.test(part) ? '[' : ''
+    )
+    .split(';', 1)
+  if (pattern.includes('[')) return null
   if (/[yd]/i.test(pattern)) return 'date'
   if (/[hs]/i.test(pattern)) return 'time'
   return /m/i.test(pattern) ? 'date' : null

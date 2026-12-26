@@ -71,6 +71,11 @@ test.group('package exports', () => {
 
   test('exports map matches built targets', async ({ assert }) => {
     const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
-    assert.deepEqual(Object.keys(pkg.exports).sort(), ['.', './importer', './types', './xlsx'])
+    assert.deepEqual(pkg.exports, {
+      '.': './build/index.js',
+      './types': { types: './build/src/types.d.ts', default: './build/src/types.js' },
+      './importer': './build/src/importer.js',
+      './xlsx': './build/src/xlsx.js',
+    })
   })
 })

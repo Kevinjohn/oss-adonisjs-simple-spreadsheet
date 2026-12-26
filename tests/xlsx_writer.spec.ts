@@ -1,3 +1,4 @@
+import { once } from 'node:events'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { type Readable, Writable } from 'node:stream'
@@ -12,6 +13,7 @@ import {
   SimpleSpreadsheetWriter,
   type CsvWriterOptions,
 } from '../index.ts'
+import { csvDriver } from '../src/csv_driver.ts'
 import { resolveSpreadsheetLimits } from '../src/csv_parser.ts'
 import { xlsxDriver } from '../src/xlsx.ts'
 import { ZipArchive } from '../src/xlsx/zip_reader.ts'
@@ -32,7 +34,7 @@ async function part(bytes: Buffer, name: string): Promise<string> {
 test.group('xlsx writer', () => {
   test('round-trips every cell type through toMemory()', async ({ assert }) => {
     const writer = toMemory()
-    const awkward = ' <a> & "b"\r\n\t\u0001 _x0041_ _x005F_ 😀 \uFFFF '
+    const awkward = ' <a> & "b"\r\n\t\u0001 _x0041_ _x005F_ job_x0041\u0001 😀 \uFFFF '
     await writer.addRow({
       text: awkward,
       number: -1.5,
@@ -144,6 +146,68 @@ test.group('xlsx writer', () => {
     await writer.addRow(['a'])
     await new Promise<void>((resolve) => void sink.end(resolve))
     await assert.rejects(() => writer.close(), E_SPREADSHEET_WRITER_STATE)
+  })
+
+  test('close() waits for a write that is still draining', async ({ assert }) => {
+    const chunks: Buffer[] = []
+    const slow = new Writable({
+      highWaterMark: 1,
+      write(chunk, _encoding, done) {
+        chunks.push(chunk)
+        setImmediate(done)
+      },
+    })
+    const writer = SimpleSpreadsheetWriter.toWritable(slow, { driver })
+    const pending = writer.addRow({ name: 'Ada' })
+    await writer.close()
+    await pending
+    const [row] = await open(Buffer.concat(chunks)).toArray()
+    assert.equal(row.data.name, 'Ada')
+  })
+
+  test('a failed ending never passes for a complete file', async ({ assert }) => {
+    const broken = {
+      ...csvDriver,
+      createEncoder: () => ({
+        writeRow: () => 'row',
+        finish(): string {
+          throw new Error('no ending')
+        },
+      }),
+    }
+    const memory = SimpleSpreadsheetWriter.toMemory({ driver: broken })
+    await memory.addRow(['a'])
+    await assert.rejects(() => memory.close(), 'no ending')
+    assert.throws(() => memory.toBuffer(), E_SPREADSHEET_WRITER_STATE)
+
+    const sink = new Writable({ write: (_chunk, _encoding, done) => done() })
+    const streaming = SimpleSpreadsheetWriter.toWritable(sink, { driver: broken })
+    await assert.rejects(() => streaming.close(), 'no ending')
+    assert.isTrue(sink.destroyed)
+    assert.equal(sink.listenerCount('finish'), 0)
+  })
+
+  test('stops taking rows once the download is abandoned', async ({ assert }) => {
+    let produced = 0
+    let isCleanedUp = false
+    async function* rows() {
+      try {
+        for (;;) {
+          await new Promise((resolve) => setImmediate(resolve))
+          produced += 1
+          yield [produced]
+        }
+      } finally {
+        isCleanedUp = true
+      }
+    }
+    const stream = SimpleSpreadsheetWriter.toReadable(rows(), { driver })
+    stream.once('data', () => stream.destroy())
+    await once(stream, 'close')
+    const atClose = produced
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    assert.isTrue(isCleanedUp)
+    assert.isAtMost(produced - atClose, 1)
   })
 
   test('refuses unusable sheet names', async ({ assert, fs }) => {

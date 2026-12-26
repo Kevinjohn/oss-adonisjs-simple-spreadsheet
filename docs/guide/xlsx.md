@@ -1,7 +1,8 @@
 # Excel workbooks (.xlsx)
 
 `xlsxDriver()` adds `.xlsx` support to the reader, writer and importer. It comes from its own entry
-point, so applications that only use CSV never load it, and it has no dependencies of its own.
+point, so applications that only use CSV never load it, and it has no dependencies of its own. It is
+available from the first release after 0.1.1.
 
 ## Import an upload
 
@@ -61,7 +62,8 @@ for await (const row of reader.fromSheetName('Clients').rows()) {
 The first worksheet is read by default. `fromSheet(2)` selects by position, starting at 1; an importer
 takes the same choice as `sheet: 2` or `sheet: 'Clients'`. Hidden worksheets count, chart sheets do not.
 
-Every value arrives as a string, as it does from CSV:
+Every value arrives as a string, as it does from CSV. A number whose date format depends on a condition,
+such as `[>=100]yyyy;0`, stays a number.
 
 | Cell               | Value                                                             |
 | ------------------ | ----------------------------------------------------------------- |
@@ -142,7 +144,7 @@ soon as any of these is passed:
 | `maxUncompressedBytes` | 20 MiB  | The decompressed archive, and separately the text its cells expand to |
 | `maxCompressionRatio`  | 100     | Each archive entry, once it has produced more than 64 KiB             |
 | `maxEntries`           | 256     | Files inside the archive                                              |
-| `maxSharedStrings`     | 100,000 | Distinct text values in the workbook                                  |
+| `maxSharedStrings`     | 100,000 | Entries in the workbook's shared text table                           |
 | `maxRows`              | 10,000  | Data rows in the sheet                                                |
 | `maxColumns`           | 64      | Columns holding a value                                               |
 

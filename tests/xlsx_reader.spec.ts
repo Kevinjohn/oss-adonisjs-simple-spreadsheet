@@ -163,13 +163,21 @@ test.group('xlsx reader', () => {
   test('leaves chart sheets out of the sheet list', async ({ assert }) => {
     const entries = workbookEntries({ rows: `<row>${text('A1', 'x')}</row>` })
     entries[0].content =
-      '<workbook><sheets><sheet name="Chart" r:id="rId9"/><sheet name="Orphan"/><sheet name="Data" r:id="rId1"/></sheets></workbook>'
+      '<workbook><sheets><sheet name="Chart" r:id="rId9"/><sheet name="Data" r:id="rId1"/></sheets></workbook>'
     entries[1].content = String(entries[1].content).replace(
       '</Relationships>',
       '<Relationship Id="rId9" Type="http://x/chartsheet" Target="chartsheets/sheet1.xml"/></Relationships>'
     )
     const reader = read(buildZip(entries))
     assert.deepEqual(await reader.getSheetNames(), ['Data'])
+
+    // Skipping a sheet that cannot be found would silently import the next one.
+    const orphan = entries.map((entry) => ({ ...entry }))
+    orphan[0].content =
+      '<workbook><sheets><sheet name="Lost" r:id="rId8"/><sheet name="Data" r:id="rId1"/></sheets></workbook>'
+    const error = await catchError(() => read(buildZip(orphan)).toArray())
+    assert.instanceOf(error, E_SPREADSHEET_MALFORMED)
+    assert.match(error.message, /where sheet "Lost" is/)
     const [row] = await reader.toArray()
     assert.equal(row.data[0], 'x')
   })
@@ -244,6 +252,30 @@ test.group('xlsx reader', () => {
     ])
   })
 
+  test('decodes escapes within one text run, not across two', async ({ assert }) => {
+    const runs = '<r><t>job_x00</t></r><r><t>41_id_x0042_</t></r>'
+    assert.deepEqual(
+      await cellsOf({
+        strings: `<si>${runs}</si>`,
+        rows: `<row><c t="s"><v>0</v></c><c t="inlineStr"><is>${runs}</is></c></row>`,
+      }),
+      [['job_x0041_idB', 'job_x0041_idB']]
+    )
+  })
+
+  test('reads a stream that reuses its buffer', async ({ assert }) => {
+    const bytes = await readFile(openpyxlFile)
+    async function* reused() {
+      const shared = Buffer.alloc(500)
+      for (let at = 0; at < bytes.length; at += shared.length) {
+        const size = bytes.copy(shared, 0, at)
+        yield shared.subarray(0, size)
+      }
+    }
+    const [row] = await SimpleSpreadsheetReader.fromStream(reused(), { driver }).toArray()
+    assert.equal(row.data.Name, 'Ada')
+  })
+
   test('accepts namespace prefixes, comments and split carriage returns', async ({ assert }) => {
     const padding = 'x'.repeat(16 * 1024 - 97)
     const rows = await cellsOf(
@@ -293,9 +325,9 @@ test.group('xlsx reader', () => {
 
   test('converts date serials in both calendars', async ({ assert }) => {
     const styles =
-      '<numFmts><numFmt numFmtId="164" formatCode="&quot;d&quot;0.00"/><numFmt numFmtId="165" formatCode="[$-409]mmm\\ yyyy;@"/><numFmt numFmtId="166" formatCode="[hh]:mm"/><numFmt numFmtId="167" formatCode="mmmm"/><numFmt numFmtId="168" formatCode="h:mm AM/PM"/></numFmts>' +
+      '<numFmts><numFmt numFmtId="164" formatCode="&quot;d&quot;0.00"/><numFmt numFmtId="165" formatCode="[$-409]mmm\\ yyyy;@"/><numFmt numFmtId="166" formatCode="[hh]:mm"/><numFmt numFmtId="167" formatCode="mmmm"/><numFmt numFmtId="168" formatCode="h:mm AM/PM"/><numFmt numFmtId="169" formatCode="[&gt;=40000]yyyy-mm-dd;0"/><numFmt numFmtId="170" formatCode="[Red]yyyy;[h]:mm"/></numFmts>' +
       '<cellStyleXfs><xf numFmtId="14"/></cellStyleXfs>' +
-      `<cellXfs>${[0, 14, 22, 20, 164, 165, 166, 167, 168].map((id) => `<xf numFmtId="${id}"/>`).join('')}</cellXfs>`
+      `<cellXfs>${[0, 14, 22, 20, 164, 165, 166, 167, 168, 169, 170].map((id) => `<xf numFmtId="${id}"/>`).join('')}</cellXfs>`
     const cell = (style: number, serial: number) => `<c s="${style}"><v>${serial}</v></c>`
     const row = (cells: Array<[number, number]>) =>
       `<row>${cells.map(([style, serial]) => cell(style, serial)).join('')}</row>`
@@ -312,6 +344,8 @@ test.group('xlsx reader', () => {
       [6, 1.5, '1.5', '1.5'],
       [7, 45351, '2024-02-29', '2028-03-01'],
       [8, 0.75, '18:00:00', '18:00:00'],
+      [9, 42, '42', '42'],
+      [10, 45351, '2024-02-29', '2028-03-01'],
       [1, 1, '1900-01-01', '1904-01-02'],
       [1, 59, '1900-02-28', '1904-02-29'],
       // Excel's 29 February 1900 is not a real date.
@@ -354,9 +388,7 @@ test.group('xlsx reader', () => {
     assert.instanceOf(sharedError, E_SPREADSHEET_FORMULA)
   })
 
-  test('delivers the rows before a fault and stops reading when the caller does', async ({
-    assert,
-  }) => {
+  test('delivers the rows before a fault to a caller that stops there', async ({ assert }) => {
     const bytes = buildWorkbook({
       rows: `<row>${text('A1', 'a')}</row><row>${text('A2', '1')}</row><row>${text('B9', 'x')}</row>`,
     })
@@ -412,6 +444,37 @@ test.group('xlsx importer', () => {
     })
     const preview = await lenient.preview(bytes, undefined)
     assert.equal(preview.rows[0].label, '3')
+  })
+
+  test('maps a formula header by its stored result where formulas are allowed', async ({
+    assert,
+  }) => {
+    const definition = { driver, columns: { name: { required: true }, age: {} } }
+    const bytes = buildWorkbook({
+      rows: `<row><c r="A1" t="str"><f>"na"&amp;"me"</f><v>name</v></c>${text('B1', 'age')}</row><row>${text('A2', 'Ada')}${text('B2', '25')}</row>`,
+    })
+    let committed: unknown
+    await defineImporter({ ...definition, formulaHandling: 'allow' }).apply(
+      bytes,
+      undefined,
+      async (rows) => {
+        committed = rows.map((row) => ({ ...row }))
+      }
+    )
+    assert.deepEqual(committed, [{ name: 'Ada', age: '25' }])
+    const refused = await catchError(() => defineImporter(definition).preview(bytes, undefined))
+    assert.instanceOf(refused, E_SPREADSHEET_HEADERS)
+  })
+
+  test('imports the selected sheet and gives no CSV advice', async ({ assert }) => {
+    const second = defineImporter({ driver, sheet: 2, columns: { code: { required: true } } })
+    const preview = await second.preview(await readFile(xlsxWriterFile), undefined)
+    assert.equal(preview.rows[0].label, 'X1')
+    const error = await catchError(() =>
+      importer.preview(buildWorkbook({ rows: `<row>${text('A1', 'Name;Total')}</row>` }), undefined)
+    )
+    assert.instanceOf(error, E_SPREADSHEET_HEADERS)
+    assert.notMatch(error.message, /semicolon/)
   })
 
   test('rejects values beyond the headers and an empty sheet', async ({ assert }) => {

@@ -26,7 +26,9 @@ function sanitizeDownloadFilename(filename: string, extension: string): string {
     ?.replace(UNSAFE_FILENAME_CHARS, '_')
     .replace(/^\.+/, '')
   const fallback = rawBase && rawBase.length > 0 ? rawBase : `export${extension}`
-  const withExt = fallback.toLowerCase().endsWith(extension) ? fallback : `${fallback}${extension}`
+  const withExt = fallback.toLowerCase().endsWith(extension.toLowerCase())
+    ? fallback
+    : `${fallback}${extension}`
   if (withExt.length <= MAX_DOWNLOAD_FILENAME_LENGTH) return withExt
   const stem =
     withExt.slice(0, MAX_DOWNLOAD_FILENAME_LENGTH - extension.length).replace(/\.+$/, '') ||
@@ -66,7 +68,8 @@ async function* generateChunks(
     | Iterable<readonly CsvCellInput[] | Record<string, CsvCellInput>>
     | AsyncIterable<readonly CsvCellInput[] | Record<string, CsvCellInput>>,
   encoder: TabularEncoder,
-  explicitHeaders?: readonly string[]
+  explicitHeaders: readonly string[] | undefined,
+  isCancelled: () => boolean
 ): AsyncGenerator<string | Uint8Array> {
   let headers: string[] | null = explicitHeaders ? [...explicitHeaders] : null
   let rowNumber = 0
@@ -81,6 +84,8 @@ async function* generateChunks(
   if (headers) yield* encode(headers)
 
   for await (const row of rows) {
+    // Rows an encoder holds back yield nothing, so a consumer that has gone would go unnoticed.
+    if (isCancelled()) return
     if (Array.isArray(row)) {
       yield* encode(row)
       continue
@@ -123,6 +128,8 @@ export class SimpleSpreadsheetWriter {
   #closed = false
   #closePromise: Promise<void> | null = null
   #writing = false
+  #activeWrite: Promise<void> = Promise.resolve()
+  #complete = false
   #sinkError: Error | null = null
   #sinkClosed = false
   #pendingWaiter: {
@@ -234,7 +241,10 @@ export class SimpleSpreadsheetWriter {
     options: CsvStreamOptions = {}
   ): Readable {
     // Eagerly validate options so invalid delimiter / lineEnding / formulaHandling throws synchronously.
-    return Readable.from(generateChunks(rows, createEncoder(options), options.headers))
+    const stream: Readable = Readable.from(
+      generateChunks(rows, createEncoder(options), options.headers, () => stream.destroyed)
+    )
+    return stream
   }
 
   /**
@@ -322,6 +332,11 @@ export class SimpleSpreadsheetWriter {
       )
     }
     this.#writing = true
+    this.#activeWrite = this.#runSteps(steps)
+    await this.#activeWrite
+  }
+
+  async #runSteps(steps: Array<() => string | Uint8Array>): Promise<void> {
     try {
       for (const encode of steps) {
         const payload = encode()
@@ -477,8 +492,11 @@ export class SimpleSpreadsheetWriter {
 
   async #finishSink(): Promise<void> {
     const sink = this.#sink
+    // Let a write that is still draining complete; its own caller receives any error.
+    if (this.#writing) await this.#activeWrite.catch(() => {})
     if (!sink) {
       if (this.#encoder.finish) this.#chunks.push(this.#encoder.finish())
+      this.#complete = true
       return
     }
     if (this.#sinkError) {
@@ -501,6 +519,15 @@ export class SimpleSpreadsheetWriter {
       )
     }
 
+    let ending: string | Uint8Array | undefined
+    try {
+      ending = this.#encoder.finish?.()
+    } catch (error) {
+      this.#detachSinkListeners()
+      sink.destroy()
+      throw error
+    }
+
     try {
       await new Promise<void>((resolve, reject) => {
         const onFinish = () => {
@@ -518,7 +545,7 @@ export class SimpleSpreadsheetWriter {
           },
         }
         sink.once('finish', onFinish)
-        if (this.#encoder.finish) sink.write(this.#encoder.finish())
+        if (ending !== undefined) sink.write(ending)
         sink.end()
       })
     } finally {
@@ -563,8 +590,10 @@ export class SimpleSpreadsheetWriter {
         'toBuffer() is only available on in-memory SimpleSpreadsheetWriter instances.'
       )
     }
-    if (this.#encoder.finish && !this.#closed) {
-      throw new E_SPREADSHEET_WRITER_STATE('Call close() before toBuffer() for this format.')
+    if (this.#encoder.finish && !this.#complete) {
+      throw new E_SPREADSHEET_WRITER_STATE(
+        'toBuffer() needs close() to have succeeded first for this format.'
+      )
     }
     return Buffer.concat(
       this.#chunks.map((chunk) => (typeof chunk === 'string' ? Buffer.from(chunk) : chunk))

@@ -56,6 +56,9 @@ export function assertValidSheet(driver: TabularFormatDriver, sheet: number | st
  * Streaming, bounded spreadsheet reader (CSV by default) inspired by `spatie/simple-excel`'s `SimpleExcelReader`.
  * Yields rows lazily via `for await (const row of reader.rows())` without buffering the whole file.
  *
+ * An `.xlsx` file is first read whole, up to `limits.maxBytes`, because its index is at the end;
+ * its rows are then decompressed as they are needed.
+ *
  * Note: Readers created with `fromStream()` wrap a single-pass async iterable; calling
  * `getHeaders()` followed by `rows()` requires a replayable source such as `fromFile()`,
  * `fromString()`, `fromBuffer()` or `fromMultipartFile()`.

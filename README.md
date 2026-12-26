@@ -81,7 +81,8 @@ export default class ExportsController {
 
 ## Excel workbooks
 
-Pass `xlsxDriver()` to the same reader, writer or importer:
+Pass `xlsxDriver()` to the same reader, writer or importer. Available from the first release after
+0.1.1:
 
 ```ts
 import {

@@ -60,7 +60,8 @@ async function readSource(source: CsvSourceInput, maxBytes: number): Promise<Buf
       debug('rejecting input exceeding maxBytes=%d', maxBytes)
       throw new E_SPREADSHEET_TOO_LARGE(`Spreadsheet exceeds the ${maxBytes}-byte limit.`)
     }
-    chunks.push(chunk)
+    // Copied, because a producer may reuse its buffer for the next chunk.
+    chunks.push(Uint8Array.from(chunk))
   }
   return Buffer.concat(chunks)
 }
@@ -151,7 +152,10 @@ async function openWorkbook(
     sheets: declared.flatMap(({ name, relationshipId }) => {
       const relationship = relationships.get(relationshipId)
       // Chart sheets and macro sheets have no rows.
-      return relationship?.type === 'worksheet' ? [{ name, path: relationship.path }] : []
+      if (!relationship) {
+        throw new E_SPREADSHEET_MALFORMED(`The workbook does not say where sheet "${name}" is.`)
+      }
+      return relationship.type === 'worksheet' ? [{ name, path: relationship.path }] : []
     }),
     sharedStringsPath: findPath(relationships, 'sharedStrings'),
     stylesPath: findPath(relationships, 'styles'),
@@ -187,16 +191,19 @@ async function readSharedStrings({ archive, limits, sharedStringsPath }: Workboo
   const strings: string[] = []
   if (sharedStringsPath === undefined) return strings
   let current = ''
+  let piece = ''
   let isCapturing = false
   await readXml(archive.read(sharedStringsPath), {
     open(name, _attributes, parent) {
       if (name === 'si') current = ''
+      piece = ''
       isCapturing = isStringText(name, parent, 'si')
     },
     text(value) {
-      if (isCapturing) current = appendText(current, value)
+      if (isCapturing) piece = appendText(piece, value)
     },
     close(name) {
+      if (isCapturing) current = appendText(current, decodeEscapes(piece))
       isCapturing = false
       if (name !== 'si') return
       if (strings.length >= limits.maxSharedStrings) {
@@ -205,7 +212,7 @@ async function readSharedStrings({ archive, limits, sharedStringsPath }: Workboo
           `Spreadsheet exceeds the ${limits.maxSharedStrings}-shared-string limit.`
         )
       }
-      strings.push(decodeEscapes(current))
+      strings.push(current)
     },
   })
   return strings
@@ -256,7 +263,8 @@ class SheetRecords {
   #style = 0
   #value: string | null = null
   #formula: string | null = null
-  #capturing: 'value' | 'formula' | null = null
+  #capturing: 'value' | 'text' | 'formula' | null = null
+  #piece = ''
 
   constructor(
     workbook: Workbook,
@@ -347,9 +355,9 @@ class SheetRecords {
         if (raw.trim() === '0') return 'false'
         throw this.#malformed('has an invalid boolean')
       case 'str':
-      case 'inlineStr':
         return decodeEscapes(raw)
-      // ISO-8601 dates and error values such as #N/A are already text.
+      // Inline text was decoded one <t> at a time; ISO-8601 dates and errors such as #N/A are text.
+      case 'inlineStr':
       case 'd':
       case 'e':
         return raw
@@ -411,24 +419,31 @@ class SheetRecords {
     } else if (name === 'f' && parent === 'c') {
       this.#capturing = 'formula'
       this.#formula = ''
-    } else if (
-      (name === 'v' && parent === 'c') ||
-      (this.#type === 'inlineStr' && isStringText(name, parent, 'is'))
-    ) {
+    } else if (name === 'v' && parent === 'c') {
       this.#capturing = 'value'
-      this.#value ??= ''
+      this.#value = ''
+    } else if (this.#type === 'inlineStr' && isStringText(name, parent, 'is')) {
+      this.#capturing = 'text'
+      this.#piece = ''
     }
   }
 
   text(value: string): void {
     if (this.#capturing === 'value') {
       this.#value = appendText(this.#value ?? '', value, this.#rowNumber)
+    } else if (this.#capturing === 'text') {
+      this.#piece = appendText(this.#piece, value, this.#rowNumber)
     } else if (this.#capturing === 'formula') {
       this.#formula = appendText(this.#formula ?? '', value, this.#rowNumber)
     }
   }
 
   close(name: string, parent: string): void {
+    if (this.#capturing === 'text') {
+      // Separate runs can meet in the middle of what only looks like an escape.
+      const text = decodeEscapes(this.#piece)
+      this.#value = appendText(this.#value ?? '', text, this.#rowNumber)
+    }
     this.#capturing = null
     if (name === 'c' && parent === 'row') this.#closeCell()
     if (name === 'row' && parent === 'sheetData') this.#closeRow()
