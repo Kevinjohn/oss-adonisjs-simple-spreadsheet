@@ -19,13 +19,17 @@ const clientsImporter = defineImporter({
 
 export default class ClientImportsController {
   async store({ request, response }: HttpContext) {
-    const file = request.file('clients', { size: '2mb', extnames: ['csv', 'xlsx'] })
+    const file = request.file('clients', { size: '2mb', extnames: ['csv', 'xlsx', 'zip'] })
     if (!file || !file.isValid) return response.badRequest({ errors: file?.errors })
 
     return clientsImporter.preview(file, undefined)
   }
 }
 ```
+
+Keep `'zip'` in `extnames`. An `.xlsx` file is a ZIP archive, and AdonisJS decides an upload's type from
+the first piece of it to arrive. When that piece is small, as it can be on a slow connection, a genuine
+workbook is reported as `zip`. Other ZIP files still fail in the importer.
 
 The importer recognises the format from the file's content, not its name. An older `.xls` file or a
 password-protected workbook fails with `E_SPREADSHEET_MALFORMED` and a message that tells the user what
@@ -38,8 +42,8 @@ const csvOnly = defineImporter({ formats: ['csv'], columns: { name: { required: 
 const xlsxOnly = defineImporter({ formats: ['xlsx'], columns: { name: { required: true } } })
 ```
 
-The other format then fails with `E_SPREADSHEET_MALFORMED`. Set `extnames` on the upload to match, so
-that most wrong files are refused before they are read.
+The other format then fails with `E_SPREADSHEET_MALFORMED`. Set `extnames` on the upload to match: `['csv']`,
+or `['xlsx', 'zip']`.
 
 `buildTemplate()` writes CSV, so it throws on an importer that does not accept CSV. Build an `.xlsx`
 template with a writer instead.

@@ -4,6 +4,7 @@ import { resolveSpreadsheetLimits } from '../csv_parser.ts'
 import { debug } from '../debug.ts'
 import { E_SPREADSHEET_MALFORMED, E_SPREADSHEET_TOO_LARGE } from '../errors.ts'
 import {
+  NOT_A_WORKBOOK,
   hasOle2Signature,
   hasZipSignature,
   normalizeCsvSource,
@@ -35,9 +36,6 @@ const MAX_RAW_TEXT_LENGTH = MAX_CELL_LENGTH * 7
 
 const PACKAGE_RELATIONSHIPS_PATH = '_rels/.rels'
 const DEFAULT_WORKBOOK_PATH = 'xl/workbook.xml'
-
-const NOT_A_WORKBOOK =
-  'This file is not an .xlsx workbook. Save it as .xlsx from your spreadsheet application.'
 
 interface Workbook {
   archive: ZipArchive

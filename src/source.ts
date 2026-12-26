@@ -36,6 +36,9 @@ export function normalizeCsvSource(source: CsvSourceInput): InternalCsvSource {
   )
 }
 
+export const NOT_A_WORKBOOK =
+  'This file is not an .xlsx workbook. Save it as .xlsx from your spreadsheet application.'
+
 /** Bytes needed to recognise a workbook. */
 export const SIGNATURE_LENGTH = 4
 const ZIP_SIGNATURE = Buffer.from([0x50, 0x4b, 0x03, 0x04])

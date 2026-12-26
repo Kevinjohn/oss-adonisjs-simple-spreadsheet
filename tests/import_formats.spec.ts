@@ -58,10 +58,11 @@ test.group('importer formats', () => {
   test('refuses the formats an importer does not accept', async ({ assert }) => {
     assert.deepEqual(await labels(csv, ['csv']), ['Ada'])
     assert.deepEqual(await labels(xlsx, ['xlsx']), ['Ada'])
-    const refusals: Array<[Buffer, ImporterFormat[], RegExp]> = [
+    const refusals: Array<[string | Buffer, ImporterFormat[], RegExp]> = [
       [xlsx, ['csv'], /not a CSV file. Save it as CSV UTF-8/],
       [legacyXls, ['csv'], /not a CSV file. Save it as CSV UTF-8/],
       [csv, ['xlsx'], /not an .xlsx workbook. Save it as .xlsx/],
+      ['name\nAda\n', ['xlsx'], /not an .xlsx workbook. Save it as .xlsx/],
       [legacyXls, ['csv', 'xlsx'], /legacy .xls or password-protected/],
     ]
     for (const [bytes, formats, message] of refusals) {

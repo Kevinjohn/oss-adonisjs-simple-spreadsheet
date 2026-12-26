@@ -3,6 +3,7 @@ import { csvDriver } from './csv_driver.ts'
 import { debug } from './debug.ts'
 import { E_SPREADSHEET_MALFORMED } from './errors.ts'
 import {
+  NOT_A_WORKBOOK,
   SIGNATURE_LENGTH,
   hasWorkbookSignature,
   normalizeCsvSource,
@@ -71,6 +72,8 @@ export async function withDetectedFormat<T>(
       const next = await chunks.next()
       if (next.done) break
       if (typeof next.value === 'string') {
+        // Text is never a workbook.
+        if (!formats.includes('csv')) throw new E_SPREADSHEET_MALFORMED(NOT_A_WORKBOOK)
         held.push(next.value)
         break
       }
