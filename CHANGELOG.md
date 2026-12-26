@@ -4,13 +4,15 @@
 
 ### Added
 
-- Read, write and import `.xlsx` workbooks with `xlsxDriver()` from the new `./xlsx` entry point, passed as `driver` to `SimpleSpreadsheetReader`, `SimpleSpreadsheetWriter` or `defineImporter`. It has no runtime dependencies, and applications that only use CSV do not load it. See the [`.xlsx` guide](docs/guide/xlsx.md).
+- Importers accept `.xlsx` workbooks as well as CSV, recognised by content. The `formats` option restricts them, for example `formats: ['csv']`.
+- Read and write `.xlsx` workbooks with `xlsxDriver()` from the new `./xlsx` entry point, passed as `driver` to `SimpleSpreadsheetReader` or `SimpleSpreadsheetWriter`. It has no runtime dependencies, and applications that only handle CSV do not load it. See the [`.xlsx` guide](docs/guide/xlsx.md).
 - Choose a sheet with `fromSheet()`, `fromSheetName()` or the importer's `sheet` option, and list them with `getSheetNames()`. Write several with `sheetName` and `addNewSheet()`.
 - `SpreadsheetLimits` accepts `maxUncompressedBytes`, `maxCompressionRatio`, `maxEntries` and `maxSharedStrings`, which apply to `.xlsx` only.
 - `./types` exports `TabularFormatDriver`, the contract behind the built-in CSV format and `xlsxDriver()`.
 
 ### Changed
 
+- **Existing importers now accept `.xlsx` files too.** Set `formats: ['csv']` to keep refusing them.
 - `SimpleSpreadsheetWriter.toFile()` checks its options before it opens the file, so an invalid option no longer truncates an existing file.
 - Header and writer error messages that apply to every format no longer say "CSV". Error codes are unchanged.
 - `SimpleSpreadsheetWriter.close()` waits for a write that is still draining. That write's promise previously never settled.

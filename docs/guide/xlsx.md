@@ -1,18 +1,16 @@
 # Excel workbooks (.xlsx)
 
-`xlsxDriver()` adds `.xlsx` support to the reader, writer and importer. It comes from its own entry
-point, so applications that only use CSV never load it, and it has no dependencies of its own. It is
-available from the first release after 0.1.1.
+Importers accept `.xlsx` files as well as CSV without any setup. For the reader and writer, pass
+`xlsxDriver()` from its own entry point. Applications that only handle CSV never load the `.xlsx` code,
+and it has no dependencies of its own. It is available from the first release after 0.1.1.
 
 ## Import an upload
 
 ```ts
 import type { HttpContext } from '@adonisjs/core/http'
 import { defineImporter } from '@kevinjohn/adonisjs-simple-spreadsheet'
-import { xlsxDriver } from '@kevinjohn/adonisjs-simple-spreadsheet/xlsx'
 
 const clientsImporter = defineImporter({
-  driver: xlsxDriver(),
   columns: {
     name: { required: true, aliases: ['Company Name'] },
     balance: { formulaHandling: 'allow' },
@@ -21,7 +19,7 @@ const clientsImporter = defineImporter({
 
 export default class ClientImportsController {
   async store({ request, response }: HttpContext) {
-    const file = request.file('clients', { size: '2mb', extnames: ['xlsx'] })
+    const file = request.file('clients', { size: '2mb', extnames: ['csv', 'xlsx'] })
     if (!file || !file.isValid) return response.badRequest({ errors: file?.errors })
 
     return clientsImporter.preview(file, undefined)
@@ -29,20 +27,22 @@ export default class ClientImportsController {
 }
 ```
 
-The driver checks the file's content, not its name. An older `.xls` file, a password-protected
-workbook or a renamed CSV fails with `E_SPREADSHEET_MALFORMED` and a message that tells the user what
+The importer recognises the format from the file's content, not its name. An older `.xls` file or a
+password-protected workbook fails with `E_SPREADSHEET_MALFORMED` and a message that tells the user what
 to save instead.
 
-An importer reads one format. To accept both, share the definition and choose per upload:
+To accept only one format, set `formats`:
 
 ```ts
-const definition = { columns: { name: { required: true } } }
-const csvImporter = defineImporter(definition)
-const xlsxImporter = defineImporter({ ...definition, driver: xlsxDriver() })
+const csvOnly = defineImporter({ formats: ['csv'], columns: { name: { required: true } } })
+const xlsxOnly = defineImporter({ formats: ['xlsx'], columns: { name: { required: true } } })
 ```
 
-`buildTemplate()` writes CSV, so it throws on an importer that has a `driver`. Build an `.xlsx` template
-with a writer instead.
+The other format then fails with `E_SPREADSHEET_MALFORMED`. Set `extnames` on the upload to match, so
+that most wrong files are refused before they are read.
+
+`buildTemplate()` writes CSV, so it throws on an importer that does not accept CSV. Build an `.xlsx`
+template with a writer instead.
 
 ## Read rows
 
@@ -60,7 +60,7 @@ for await (const row of reader.fromSheetName('Clients').rows()) {
 ```
 
 The first worksheet is read by default. `fromSheet(2)` selects by position, starting at 1; an importer
-takes the same choice as `sheet: 2` or `sheet: 'Clients'`. Hidden worksheets count, chart sheets do not.
+takes the same choice as `sheet: 2` or `sheet: 'Clients'`, and ignores it for CSV files. Hidden worksheets count, chart sheets do not.
 
 Every value arrives as a string, as it does from CSV. A number whose date format depends on a condition,
 such as `[>=100]yyyy;0`, stays a number.

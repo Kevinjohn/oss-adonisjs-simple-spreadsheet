@@ -3,7 +3,12 @@ import { InvalidArgumentsException } from '@adonisjs/core/exceptions'
 import { resolveSpreadsheetLimits } from '../csv_parser.ts'
 import { debug } from '../debug.ts'
 import { E_SPREADSHEET_MALFORMED, E_SPREADSHEET_TOO_LARGE } from '../errors.ts'
-import { normalizeCsvSource, openCsvSourceChunks } from '../source.ts'
+import {
+  hasOle2Signature,
+  hasZipSignature,
+  normalizeCsvSource,
+  openCsvSourceChunks,
+} from '../source.ts'
 import type {
   CsvSourceInput,
   RawTabularRecord,
@@ -33,9 +38,6 @@ const DEFAULT_WORKBOOK_PATH = 'xl/workbook.xml'
 
 const NOT_A_WORKBOOK =
   'This file is not an .xlsx workbook. Save it as .xlsx from your spreadsheet application.'
-
-const ZIP_MAGIC = Buffer.from([0x50, 0x4b, 0x03, 0x04])
-const OLE2_MAGIC = Buffer.from([0xd0, 0xcf, 0x11, 0xe0])
 
 interface Workbook {
   archive: ZipArchive
@@ -67,11 +69,9 @@ async function readSource(source: CsvSourceInput, maxBytes: number): Promise<Buf
 }
 
 function assertXlsxBytes(bytes: Buffer): void {
-  const magic = bytes.subarray(0, 4)
-  if (magic.equals(ZIP_MAGIC)) return
-  // Excel also wraps password-protected .xlsx files in the legacy container.
+  if (hasZipSignature(bytes)) return
   throw new E_SPREADSHEET_MALFORMED(
-    magic.equals(OLE2_MAGIC)
+    hasOle2Signature(bytes)
       ? 'This is a legacy .xls or password-protected workbook. Save it without a password as .xlsx or CSV UTF-8.'
       : NOT_A_WORKBOOK
   )

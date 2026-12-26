@@ -240,13 +240,21 @@ export interface CsvParserOptions extends Pick<CsvReaderOptions, 'delimiter' | '
   countFirstRowAsHeader?: boolean
 }
 
+/** File format an importer recognises by itself. */
+export type ImporterFormat = 'csv' | 'xlsx'
+
 /** Shared base configuration options for `defineImporter` overloads. */
 export interface ImporterBaseOptions<TColumns extends Record<string, ColumnDefinition>> {
   /** Column schema defining headers, aliases, required flags and template examples. */
   columns: TColumns
-  /** File format driver, such as `xlsxDriver()` from the `./xlsx` entry point. Defaults to CSV. */
+  /**
+   * Built-in formats to accept, recognised by content and not by file name. Defaults to
+   * `['csv', 'xlsx']`; use `['csv']` to refuse workbooks.
+   */
+  formats?: readonly ImporterFormat[]
+  /** Driver for a format that is not built in, in place of `formats`. */
   driver?: TabularFormatDriver
-  /** Sheet to read, for formats that have sheets: a 1-based position or an exact name. */
+  /** Sheet to read from a workbook: a 1-based position or an exact name. Ignored for CSV files. */
   sheet?: number | string
   /** CSV only. Field delimiter. Defaults to `','`. */
   delimiter?: string
@@ -267,9 +275,14 @@ export interface ImporterDefinition<
 > {
   /** Column schema defining headers, aliases, required flags and template examples. */
   columns: TColumns
-  /** File format driver, such as `xlsxDriver()` from the `./xlsx` entry point. Defaults to CSV. */
+  /**
+   * Built-in formats to accept, recognised by content and not by file name. Defaults to
+   * `['csv', 'xlsx']`; use `['csv']` to refuse workbooks.
+   */
+  formats?: readonly ImporterFormat[]
+  /** Driver for a format that is not built in, in place of `formats`. */
   driver?: TabularFormatDriver
-  /** Sheet to read, for formats that have sheets: a 1-based position or an exact name. */
+  /** Sheet to read from a workbook: a 1-based position or an exact name. Ignored for CSV files. */
   sheet?: number | string
   /** CSV only. Field delimiter. Defaults to `','`. */
   delimiter?: string

@@ -51,6 +51,7 @@ export type {
   ImporterApplyResult,
   ImporterBaseOptions,
   ImporterDefinition,
+  ImporterFormat,
   ImporterPreview,
   ImporterPreviewRow,
   ImporterRowOutcome,

@@ -95,9 +95,16 @@ assert.equal(errors.E_SPREADSHEET_FORMULA.code, 'E_SPREADSHEET_FORMULA')
 const workbook = SimpleSpreadsheetWriter.toMemory({ driver: xlsxDriver() })
 await workbook.addRow({ name: 'Ada' })
 await workbook.close()
-const xlsxImporter = defineImporter({ driver: xlsxDriver(), columns: { name: { required: true } } })
+const xlsxImporter = defineImporter({ formats: ['xlsx'], columns: { name: { required: true } } })
 const xlsxPreview = await xlsxImporter.preview(workbook.toBuffer(), undefined)
 assert.equal(xlsxPreview.counts.create, 1)
+const eitherPreview = await importer.preview(workbook.toBuffer(), undefined)
+assert.equal(eitherPreview.counts.create, 1)
+const csvOnly = defineImporter({ formats: ['csv'], columns: { name: { required: true } } })
+await assert.rejects(
+  () => csvOnly.preview(workbook.toBuffer(), undefined),
+  errors.E_SPREADSHEET_MALFORMED
+)
 await assert.rejects(
   () => xlsxImporter.preview(Buffer.from('name\\nAda\\n'), undefined),
   errors.E_SPREADSHEET_MALFORMED

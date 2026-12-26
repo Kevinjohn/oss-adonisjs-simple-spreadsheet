@@ -41,8 +41,8 @@ function assertNonNegativeSafeInteger(value: number, optionName: string): number
 }
 
 /** Validates a sheet selection against `driver`. */
-export function assertValidSheet(driver: TabularFormatDriver, sheet: number | string): void {
-  if (!driver.getSheetNames) {
+export function assertValidSheet(hasSheets: boolean, sheet: number | string): void {
+  if (!hasSheets) {
     throw new InvalidArgumentsException('Invalid sheet: this format has no sheets.')
   }
   if (typeof sheet === 'string' ? sheet.length === 0 : !Number.isSafeInteger(sheet) || sheet < 1) {
@@ -228,7 +228,7 @@ export class SimpleSpreadsheetReader {
     if (typeof position !== 'number') {
       throw new InvalidArgumentsException('Invalid sheet: expected a 1-based sheet number.')
     }
-    assertValidSheet(this.#driver, position)
+    assertValidSheet(this.#driver.getSheetNames !== undefined, position)
     this.#sheet = position
     return this
   }
@@ -246,7 +246,7 @@ export class SimpleSpreadsheetReader {
     if (typeof name !== 'string') {
       throw new InvalidArgumentsException('Invalid sheet: expected a sheet name.')
     }
-    assertValidSheet(this.#driver, name)
+    assertValidSheet(this.#driver.getSheetNames !== undefined, name)
     this.#sheet = name
     return this
   }

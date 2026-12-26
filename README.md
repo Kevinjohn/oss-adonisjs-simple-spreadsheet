@@ -13,7 +13,7 @@ applications (inspired by Laravel's `spatie/simple-excel` and `maatwebsite/excel
 - Lazy RFC 4180 streaming reader (`SimpleSpreadsheetReader`) with strict byte, row and column bounds
 - Pull-driven HTTP download streaming (`SimpleSpreadsheetWriter.streamDownload`) that never deadlocks on large exports
 - OWASP CSV formula-injection protection on both read and write (`reject`, `escape`, `allow`)
-- Optional `.xlsx` support (`xlsxDriver`) with zip-bomb, XML and sheet limits
+- `.xlsx` support with zip-bomb, XML and sheet limits, loaded only when it is used
 - Declarative dry-run `preview()` and pre-validated `apply()` importer (`defineImporter` / `CsvImporter`)
 
 ## Why use it
@@ -81,8 +81,8 @@ export default class ExportsController {
 
 ## Excel workbooks
 
-Pass `xlsxDriver()` to the same reader, writer or importer. Available from the first release after
-0.1.1:
+Importers accept CSV and `.xlsx` files, recognised by content; `formats: ['csv']` restricts them. For the
+reader and writer, pass `xlsxDriver()`. Available from the first release after 0.1.1:
 
 ```ts
 import {

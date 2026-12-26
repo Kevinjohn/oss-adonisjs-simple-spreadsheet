@@ -5,8 +5,11 @@
   limit on decompression and XML under this package's control instead of behind a third-party parser.
 - **Formats are drivers.** `TabularFormatDriver` is the only thing the reader, writer and importer know
   about a file format. CSV is the default driver; `xlsxDriver()` lives in the `./xlsx` entry point, so
-  CSV-only applications never load it. The caller always chooses the driver: content is verified
-  against it, and file extensions are ignored.
+  CSV-only applications never load it. File extensions are ignored.
+- **Importers recognise the format; readers and writers are told it.** People upload either format to the
+  same form, so an importer accepts both unless `formats` says otherwise. It decides from the first four
+  bytes, which no text file shares with a workbook, and imports the `.xlsx` code when the first workbook
+  arrives. A reader or writer belongs to code that already knows the format, so it takes a `driver`.
 - **Workbooks are buffered compressed, streamed decompressed.** A ZIP directory is at the end of the
   file, so up to `maxBytes` of compressed input is held in memory. Entries are decompressed in small
   chunks and limited by the bytes they really produce. The sizes an archive declares are only used to

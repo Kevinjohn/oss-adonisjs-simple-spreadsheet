@@ -9,6 +9,7 @@ import {
   E_SPREADSHEET_VALIDATION,
 } from './errors.ts'
 import { assertValidFormulaHandling, readCell } from './formula_protection.ts'
+import { resolveImporterFormats, withDetectedFormat } from './import_formats.ts'
 import { assertValidSheet, normalizeHeader } from './reader.ts'
 import type {
   ClassifyDecision,
@@ -19,9 +20,11 @@ import type {
   ImporterApplyResult,
   ImporterBaseOptions,
   ImporterDefinition,
+  ImporterFormat,
   ImporterPreview,
   ImporterPreviewRow,
   MappedHeaders,
+  RawTabularRecord,
 } from './types.ts'
 
 function buildAliasIndex<TColumns extends Record<string, ColumnDefinition>>(
@@ -207,7 +210,7 @@ function extractKnownValidationMessage(error: unknown): string | null {
 }
 
 /**
- * Reusable declarative CSV importer supporting dry-run `preview()`, validated `apply()` and
+ * Reusable declarative importer for CSV and `.xlsx` files, supporting dry-run `preview()`, validated `apply()` and
  * starter template generation.
  *
  * @example
@@ -231,6 +234,7 @@ export class CsvImporter<
   readonly #definition: ImporterDefinition<TColumns, TValidated, TCreated, TContext>
   readonly #columnKeys: Array<Extract<keyof TColumns, string>>
   readonly #formulaHandling: FormulaHandling
+  readonly #formats: readonly ImporterFormat[]
 
   constructor(definition: ImporterDefinition<TColumns, TValidated, TCreated, TContext>) {
     if (definition.rowValidator && definition.validateRow) {
@@ -241,9 +245,18 @@ export class CsvImporter<
     if (definition.delimiter !== undefined) {
       assertValidDelimiter(definition.delimiter)
     }
+    if (definition.driver && definition.formats) {
+      throw new InvalidArgumentsException(
+        'Invalid importer definition: provide either driver or formats, not both.'
+      )
+    }
+    const formats = resolveImporterFormats(definition.formats)
     resolveSpreadsheetLimits(definition.limits)
     if (definition.sheet !== undefined) {
-      assertValidSheet(definition.driver ?? csvDriver, definition.sheet)
+      const hasSheets = definition.driver
+        ? definition.driver.getSheetNames !== undefined
+        : formats.includes('xlsx')
+      assertValidSheet(hasSheets, definition.sheet)
     }
     const formulaHandling = definition.formulaHandling ?? 'reject'
     assertValidFormulaHandling(formulaHandling)
@@ -252,17 +265,29 @@ export class CsvImporter<
     this.#definition = definition
     this.#columnKeys = Object.keys(definition.columns) as Array<Extract<keyof TColumns, string>>
     this.#formulaHandling = formulaHandling
+    this.#formats = formats
   }
 
   async #evaluate(source: CsvSourceInput, context: TContext) {
-    type ColumnKey = Extract<keyof TColumns, string>
-    const stream = (this.#definition.driver ?? csvDriver).read(source, {
-      sheet: this.#definition.sheet,
-      delimiter: this.#definition.delimiter,
-      limits: resolveSpreadsheetLimits(this.#definition.limits),
+    const { driver, sheet, delimiter, limits } = this.#definition
+    const options = {
+      sheet,
+      delimiter,
+      limits: resolveSpreadsheetLimits(limits),
       countFirstRowAsHeader: true,
-    })
+    }
+    if (driver) return this.#evaluateRecords(driver.read(source, options), context, false)
+    return withDetectedFormat(source, this.#formats, (detected, content) =>
+      this.#evaluateRecords(detected.read(content, options), context, detected === csvDriver)
+    )
+  }
 
+  async #evaluateRecords(
+    stream: AsyncIterable<RawTabularRecord>,
+    context: TContext,
+    isCsv: boolean
+  ) {
+    type ColumnKey = Extract<keyof TColumns, string>
     let mapped: MappedHeaders<ColumnKey> | null = null
     let headerCount = 0
     const previewRows: ImporterPreviewRow[] = []
@@ -280,7 +305,7 @@ export class CsvImporter<
             : record.cells
         mapped = mapHeaders(this.#definition.columns, headers, {
           // Any delimiter but the default turns off the advice about semicolons, which is for CSV.
-          delimiter: this.#definition.driver ? '\t' : this.#definition.delimiter,
+          delimiter: isCsv ? this.#definition.delimiter : '\t',
         })
         headerCount = record.cells.length
         continue
@@ -450,7 +475,7 @@ export class CsvImporter<
 
   /**
    * Generates a starter CSV template from this importer's column schema. Throws when the importer
-   * has another `driver`, which could not read the template back.
+   * does not accept CSV, because it could not read the template back.
    *
    * @example
    * ```ts
@@ -458,9 +483,9 @@ export class CsvImporter<
    * ```
    */
   buildTemplate(options?: { filename?: string }): CsvTemplateFile {
-    if (this.#definition.driver) {
+    if (this.#definition.driver || !this.#formats.includes('csv')) {
       throw new InvalidArgumentsException(
-        'Cannot build a CSV template for an importer that reads another format.'
+        'Cannot build a CSV template for an importer that does not accept CSV.'
       )
     }
     return buildCsvTemplate(this.#definition.columns, {

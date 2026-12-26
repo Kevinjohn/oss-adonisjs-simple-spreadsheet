@@ -36,6 +36,24 @@ export function normalizeCsvSource(source: CsvSourceInput): InternalCsvSource {
   )
 }
 
+/** Bytes needed to recognise a workbook. */
+export const SIGNATURE_LENGTH = 4
+const ZIP_SIGNATURE = Buffer.from([0x50, 0x4b, 0x03, 0x04])
+const OLE2_SIGNATURE = Buffer.from([0xd0, 0xcf, 0x11, 0xe0])
+
+export function hasZipSignature(bytes: Buffer): boolean {
+  return bytes.subarray(0, SIGNATURE_LENGTH).equals(ZIP_SIGNATURE)
+}
+
+/** Recognises legacy `.xls` files, and the container Excel puts password-protected files in. */
+export function hasOle2Signature(bytes: Buffer): boolean {
+  return bytes.subarray(0, SIGNATURE_LENGTH).equals(OLE2_SIGNATURE)
+}
+
+export function hasWorkbookSignature(bytes: Buffer): boolean {
+  return hasZipSignature(bytes) || hasOle2Signature(bytes)
+}
+
 /** Opens an async chunk iterator for `source`, closing file handles reliably in `finally`. */
 export async function* openCsvSourceChunks(
   source: InternalCsvSource

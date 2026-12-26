@@ -155,7 +155,7 @@ test.group('xlsx reader', () => {
     assert.throws(() => csv.fromSheetName('a'), InvalidArgumentsException)
     assert.instanceOf(await catchError(() => csv.getSheetNames()), InvalidArgumentsException)
     assert.throws(
-      () => defineImporter({ columns: { a: {} }, sheet: 'a' }),
+      () => defineImporter({ columns: { a: {} }, formats: ['csv'], sheet: 'a' }),
       InvalidArgumentsException
     )
   })

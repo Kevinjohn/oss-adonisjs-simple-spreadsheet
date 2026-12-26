@@ -28,3 +28,15 @@ export const clientsImporter = defineImporter({
   },
 })
 ```
+
+## Accepted formats
+
+An importer accepts CSV and `.xlsx` files, and recognises each from its content. Strings are always CSV.
+Use `formats` to accept only one:
+
+```ts
+const csvOnly = defineImporter({ formats: ['csv'], columns: { name: { required: true } } })
+```
+
+Any other file fails with `E_SPREADSHEET_MALFORMED` and a message that says how to save it. The
+[`.xlsx` guide](xlsx.md) covers sheets, dates and formulas.
