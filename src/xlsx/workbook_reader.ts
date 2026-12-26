@@ -321,7 +321,7 @@ class SheetRecords {
       throw this.#tooLarge(`Row ${this.#rowNumber} exceeds the ${maxColumns}-column limit.`)
     }
     // One long shared string can be repeated by every cell, so count the text cells expand to.
-    this.#expandedCharacters += cell.length + value.length
+    this.#expandedCharacters += cell.length + (this.#formula === null ? 0 : value.length)
     if (this.#expandedCharacters > maxUncompressedBytes) {
       throw this.#tooLarge(`Cell text exceeds the ${maxUncompressedBytes}-character limit.`)
     }

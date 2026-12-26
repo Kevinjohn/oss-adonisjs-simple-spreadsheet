@@ -43,6 +43,17 @@ test.group('SimpleSpreadsheetWriter & streaming downloads', () => {
     assert.throws(() => formatCsvRow(['a'], { delimiter: '\n' }), InvalidArgumentsException)
   })
 
+  test('overlapping addRow() calls never write a second header row', async ({ assert }) => {
+    const writer = SimpleSpreadsheetWriter.toMemory({ bom: false })
+    const results = await Promise.allSettled([1, 2, 3].map((a) => writer.addRow({ a })))
+    assert.deepEqual(
+      results.map(({ status }) => status),
+      ['fulfilled', 'rejected', 'rejected']
+    )
+    assert.instanceOf((results[1] as PromiseRejectedResult).reason, E_SPREADSHEET_WRITER_STATE)
+    assert.equal(writer.toString(), 'a\r\n1\r\n')
+  })
+
   test('writes memory CSV with BOM, formula escaping, prototype safety and strict lifecycle guards', async ({
     assert,
   }) => {

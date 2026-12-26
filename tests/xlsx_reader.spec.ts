@@ -496,6 +496,16 @@ test.group('xlsx resource limits', () => {
     )
     assert.instanceOf(error, E_SPREADSHEET_TOO_LARGE)
     assert.match(error.message, /Cell text exceeds/)
+
+    // Each character counts once: 7 x 5000 fits within 40,000.
+    const [cells] = await cellsOf(
+      {
+        strings: `<si><t>${'x'.repeat(5000)}</t></si>`,
+        rows: `<row>${'<c t="s"><v>0</v></c>'.repeat(7)}</row>`,
+      },
+      { maxUncompressedBytes: 40_000 }
+    )
+    assert.lengthOf(cells, 7)
   })
 
   test('validates the archive limits', async ({ assert }) => {

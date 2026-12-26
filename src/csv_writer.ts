@@ -332,10 +332,12 @@ export class SimpleSpreadsheetWriter {
   }
 
   async #writeLine(cells: readonly CsvCellInput[], columns?: readonly string[]): Promise<void> {
-    await this.#emit(() =>
-      this.#encoder.writeRow(cells, { rowNumber: this.#sheetLines + 1, columns })
-    )
-    this.#sheetLines += 1
+    await this.#emit(() => {
+      const chunk = this.#encoder.writeRow(cells, { rowNumber: this.#sheetLines + 1, columns })
+      // Counted before anything is awaited, so an overlapping call sees that writing has begun.
+      this.#sheetLines += 1
+      return chunk
+    })
   }
 
   /**
@@ -417,9 +419,12 @@ export class SimpleSpreadsheetWriter {
     if (!encoder.addSheet) {
       throw new InvalidArgumentsException('Cannot add a sheet: this format has no sheets.')
     }
-    await this.#emit(() => encoder.addSheet!(name))
-    this.#headers = null
-    this.#sheetLines = 0
+    await this.#emit(() => {
+      const chunk = encoder.addSheet!(name)
+      this.#headers = null
+      this.#sheetLines = 0
+      return chunk
+    })
     return this
   }
 
