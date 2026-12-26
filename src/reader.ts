@@ -218,7 +218,7 @@ export class SimpleSpreadsheetReader {
    *
    * @example
    * ```ts
-   * SimpleSpreadsheetReader.fromFile('/path/to/clients.xlsx', { driver: xlsxDriver() }).fromSheet(2)
+   * reader.fromSheet(2)
    * ```
    */
   fromSheet(position: number): this {
@@ -236,7 +236,7 @@ export class SimpleSpreadsheetReader {
    *
    * @example
    * ```ts
-   * SimpleSpreadsheetReader.fromFile('/path/to/clients.xlsx', { driver: xlsxDriver() }).fromSheetName('Clients')
+   * reader.fromSheetName('Clients')
    * ```
    */
   fromSheetName(name: string): this {

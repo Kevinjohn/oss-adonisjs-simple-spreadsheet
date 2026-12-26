@@ -3,9 +3,32 @@
  *
  * @module simple-spreadsheet/xlsx
  */
-import type { TabularFormatDriver } from './types.ts'
+import type {
+  CsvSourceInput,
+  CsvWriterOptions,
+  SpreadsheetLimits,
+  TabularFormatDriver,
+  TabularReadOptions,
+} from './types.ts'
 import { readSheetNames, readWorksheet } from './xlsx/workbook_reader.ts'
 import { XlsxEncoder } from './xlsx/workbook_writer.ts'
+
+class XlsxDriver implements TabularFormatDriver {
+  readonly extension = '.xlsx'
+  readonly contentType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+
+  read(source: CsvSourceInput, options?: TabularReadOptions) {
+    return readWorksheet(source, options)
+  }
+
+  getSheetNames(source: CsvSourceInput, limits?: SpreadsheetLimits) {
+    return readSheetNames(source, limits)
+  }
+
+  createEncoder(options: Required<Omit<CsvWriterOptions, 'driver'>>) {
+    return new XlsxEncoder(options)
+  }
+}
 
 /**
  * Creates the `.xlsx` format driver for `SimpleSpreadsheetReader`, `SimpleSpreadsheetWriter` and
@@ -23,11 +46,5 @@ import { XlsxEncoder } from './xlsx/workbook_writer.ts'
  * ```
  */
 export function xlsxDriver(): TabularFormatDriver {
-  return {
-    extension: '.xlsx',
-    contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-    read: readWorksheet,
-    getSheetNames: readSheetNames,
-    createEncoder: (options) => new XlsxEncoder(options),
-  }
+  return new XlsxDriver()
 }
