@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.1 - 2026-12-26
+
+First published release. Version 0.1.0 was prepared but never published. Its
+[changelog entry](https://github.com/Kevinjohn/oss-adonisjs-simple-spreadsheet/blob/v0.1.1/CHANGELOG.md) lists what the
+package contains.
+
+### Fixed
+
+- `CsvImporter.preview()` and `CsvImporter.apply()` reject a row that has values beyond the declared headers with `E_SPREADSHEET_MALFORMED` and its `rowNumber`, as `SimpleSpreadsheetReader` already does. Such a row was previously imported with its values in the wrong columns. Trailing blank cells and quoted commas are still accepted.
+- Reading a CSV that contains a NUL byte fails with `E_SPREADSHEET_MALFORMED`, and a NUL delimiter is refused.
+
+### Changed
+
+- `mapHeaders` accepts an optional `{ delimiter }`. When a comma-delimited import receives a semicolon-delimited header row, `E_SPREADSHEET_HEADERS` now says so.
+
 ## 0.1.0 - 2026-12-25
 
 - Initial release of `@kevinjohn/adonisjs-simple-spreadsheet`.
