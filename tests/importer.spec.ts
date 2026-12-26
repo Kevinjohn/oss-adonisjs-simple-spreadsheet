@@ -4,6 +4,7 @@ import vine from '@vinejs/vine'
 import {
   CsvImporter,
   E_SPREADSHEET_HEADERS,
+  E_SPREADSHEET_MALFORMED,
   E_SPREADSHEET_ROW_VALIDATION,
   E_SPREADSHEET_VALIDATION,
   buildCsvTemplate,
@@ -223,5 +224,145 @@ test.group('CsvImporter & defineImporter', () => {
     )
     const noExampleTemplate = buildCsvTemplate({ name: { required: true } })
     assert.equal(noExampleTemplate.content, 'name\n')
+  })
+
+  test('rejects shifted ragged rows in preview and apply across strings and streams while keeping trailing blanks and quoted commas valid', async ({
+    assert,
+  }) => {
+    const importer = defineImporter({
+      columns: {
+        name: { required: true },
+        role: { required: true },
+      },
+    })
+
+    const shiftedCsv = ['name,role', 'Ada,owner', 'Doe,Jane,admin'].join('\n')
+
+    // String input: preview rejects with rowNumber 3
+    try {
+      await importer.preview(shiftedCsv, undefined)
+      assert.fail('Expected E_SPREADSHEET_MALFORMED on shifted preview')
+    } catch (error) {
+      assert.instanceOf(error, E_SPREADSHEET_MALFORMED)
+      assert.equal((error as InstanceType<typeof E_SPREADSHEET_MALFORMED>).status, 400)
+      assert.equal((error as InstanceType<typeof E_SPREADSHEET_MALFORMED>).rowNumber, 3)
+    }
+
+    // String input: apply rejects and never invokes commit even after a valid preceding row
+    let commitCalled = false
+    try {
+      await importer.apply(shiftedCsv, undefined, async () => {
+        commitCalled = true
+      })
+      assert.fail('Expected E_SPREADSHEET_MALFORMED on shifted apply')
+    } catch (error) {
+      assert.instanceOf(error, E_SPREADSHEET_MALFORMED)
+      assert.equal((error as InstanceType<typeof E_SPREADSHEET_MALFORMED>).rowNumber, 3)
+      assert.isFalse(commitCalled)
+    }
+
+    // Stream input: preview and apply reject with rowNumber 2 and never commit
+    const makeShiftedStream = async function* () {
+      yield Buffer.from('name,role\nDoe,', 'utf8')
+      yield Buffer.from('Jane,admin\n', 'utf8')
+    }
+    try {
+      await importer.preview(makeShiftedStream(), undefined)
+      assert.fail('Expected E_SPREADSHEET_MALFORMED on shifted stream preview')
+    } catch (error) {
+      assert.instanceOf(error, E_SPREADSHEET_MALFORMED)
+      assert.equal((error as InstanceType<typeof E_SPREADSHEET_MALFORMED>).rowNumber, 2)
+    }
+
+    try {
+      await importer.apply(makeShiftedStream(), undefined, async () => {
+        commitCalled = true
+      })
+      assert.fail('Expected E_SPREADSHEET_MALFORMED on shifted stream apply')
+    } catch (error) {
+      assert.instanceOf(error, E_SPREADSHEET_MALFORMED)
+      assert.equal((error as InstanceType<typeof E_SPREADSHEET_MALFORMED>).rowNumber, 2)
+      assert.isFalse(commitCalled)
+    }
+
+    // Trailing blank cells and properly quoted commas remain accepted
+    const validCsv = ['name,role', '"Doe, Jane",admin', 'Ada,owner,,  '].join('\n')
+    const preview = await importer.preview(validCsv, undefined)
+    assert.deepEqual(preview.counts, { create: 2, skip: 0, error: 0 })
+
+    const committed: Array<{ name: string; role: string }> = []
+    const applied = await importer.apply(validCsv, undefined, async (rows) => {
+      committed.push(...rows)
+    })
+    assert.deepEqual(applied, { created: 2, skipped: 0, changed: true })
+    assert.deepEqual(committed, [
+      Object.assign(Object.create(null), { name: 'Doe, Jane', role: 'admin' }),
+      Object.assign(Object.create(null), { name: 'Ada', role: 'owner' }),
+    ])
+
+    // Embedded NUL byte is also rejected before commit in CsvImporter
+    let nulCommitted = false
+    await assert.rejects(
+      () =>
+        importer.apply('name,role\nAda,owner\0\n', undefined, async () => {
+          nulCommitted = true
+        }),
+      E_SPREADSHEET_MALFORMED
+    )
+    assert.isFalse(nulCommitted)
+  })
+
+  test('emits delimiter-aware semicolon hint in mapHeaders and CsvImporter only when delimiter is comma', async ({
+    assert,
+  }) => {
+    const schema = {
+      name: { required: true, aliases: ['Company Name'] },
+      email: { required: false },
+    }
+
+    // Default comma delimiter with single semicolon-delimited header matching an alias
+    assert.throws(() => mapHeaders(schema, ['Company Name;Email']), /semicolons \(;\)/)
+
+    // All-optional schema also receives the semicolon hint
+    assert.throws(
+      () => mapHeaders({ name: { required: false } }, ['name;extra']),
+      /semicolons \(;\)/
+    )
+
+    // Unrecognized names separated by semicolons fall back to normal missing-column error
+    assert.throws(() => mapHeaders(schema, ['foo;bar']), /Missing required column: name/)
+
+    // Non-comma delimiters never emit the semicolon hint
+    assert.throws(
+      () => mapHeaders(schema, ['Company Name;Email'], { delimiter: ';' }),
+      /Missing required column: name/
+    )
+    assert.throws(
+      () => mapHeaders(schema, ['Company Name;Email'], { delimiter: '\t' }),
+      /Missing required column: name/
+    )
+    assert.throws(
+      () => mapHeaders(schema, ['Company Name'], { delimiter: '::' }),
+      InvalidArgumentsException
+    )
+
+    // End-to-end via CsvImporter: default comma delimiter hints on semicolon CSV
+    const commaImporter = defineImporter({ columns: schema })
+    await assert.rejects(
+      () => commaImporter.preview('Company Name;Email\nAcme;ops@acme.example\n', undefined),
+      /semicolons \(;\)/
+    )
+
+    // Explicit semicolon delimiter parses semicolon CSV cleanly, and quoted single header gets standard error
+    const semiImporter = defineImporter({ columns: schema, delimiter: ';' })
+    const semiPreview = await semiImporter.preview(
+      'Company Name;Email\nAcme;ops@acme.example\n',
+      undefined
+    )
+    assert.deepEqual(semiPreview.counts, { create: 1, skip: 0, error: 0 })
+    await assert.rejects(
+      () => semiImporter.preview('"Company Name;Email"\nAcme\n', undefined),
+      /Missing required column: name/
+    )
   })
 })

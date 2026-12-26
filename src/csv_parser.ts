@@ -38,9 +38,15 @@ export function resolveSpreadsheetLimits(limits?: SpreadsheetLimits): Required<S
 
 /** Validates that a CSV field delimiter is a single safe character. */
 export function assertValidDelimiter(delimiter: string): void {
-  if (delimiter.length !== 1 || delimiter === '"' || delimiter === '\r' || delimiter === '\n') {
+  if (
+    delimiter.length !== 1 ||
+    delimiter === '"' ||
+    delimiter === '\r' ||
+    delimiter === '\n' ||
+    delimiter === '\0'
+  ) {
     throw new InvalidArgumentsException(
-      'Invalid delimiter: CSV delimiter must be a single character other than quote, CR or LF.'
+      'Invalid delimiter: CSV delimiter must be a single character other than quote, CR, LF or NUL.'
     )
   }
 }
@@ -128,6 +134,13 @@ class CsvStateMachine {
     }
 
     for (const ch of text) {
+      if (ch === '\0') {
+        throw new E_SPREADSHEET_MALFORMED(
+          `Row ${this.#recordStartLine} contains a NUL byte and does not appear to be valid UTF-8 CSV text.`,
+          { rowNumber: this.#recordStartLine }
+        )
+      }
+
       // Consume the LF half of a CR+LF pair split across chunk boundaries.
       if (this.#pendingCr) {
         this.#pendingCr = false
