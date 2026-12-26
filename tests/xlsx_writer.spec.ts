@@ -202,12 +202,15 @@ test.group('xlsx writer', () => {
       }
     }
     const stream = SimpleSpreadsheetWriter.toReadable(rows(), { driver })
-    stream.once('data', () => stream.destroy())
+    let atDestroy = 0
+    stream.once('data', () => {
+      atDestroy = produced
+      stream.destroy()
+    })
+    // The stream closes only once the row source has been released.
     await once(stream, 'close')
-    const atClose = produced
-    await new Promise((resolve) => setTimeout(resolve, 30))
     assert.isTrue(isCleanedUp)
-    assert.isAtMost(produced - atClose, 1)
+    assert.isAtMost(produced - atDestroy, 1)
   })
 
   test('refuses unusable sheet names', async ({ assert, fs }) => {
