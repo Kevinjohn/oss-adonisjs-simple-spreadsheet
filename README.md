@@ -139,7 +139,7 @@ colliding column aliases) throws `InvalidArgumentsException` from `@adonisjs/cor
 
 ## Where to go next
 
-- [Documentation site](https://kevinjohn.github.io/oss-adonisjs-simple-spreadsheet/) and [documentation on GitHub](docs/README.md) cover streaming reads, pull-driven downloads, dry-run importers and the generated API reference.
+- [Searchable documentation](https://kevinjohn.github.io/oss-adonisjs-simple-spreadsheet/) and [documentation on GitHub](docs/README.md) cover streaming reads, pull-driven downloads, dry-run importers and the generated API reference.
 - **User stories**: [user-stories/README.md](user-stories/README.md) — source-reviewed contracts for reading, writing and importing.
 - **Design decisions**: [DECISIONS.md](DECISIONS.md) — streaming semantics, formula protection and v0.2 `.xlsx` boundary.
 - **Project files**: [CHANGELOG.md](CHANGELOG.md), [CONTRIBUTING.md](.github/CONTRIBUTING.md), [SECURITY.md](.github/SECURITY.md).
