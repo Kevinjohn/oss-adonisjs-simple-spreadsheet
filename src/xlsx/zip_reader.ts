@@ -21,6 +21,8 @@ const ENCRYPTED_FLAG = 0x1
 
 /** Small entries can exceed the ratio harmlessly, so it applies only above this output size. */
 const RATIO_FLOOR_BYTES = 64 * 1024
+/** Uncompressed entries are handed on in pieces too, so parsing one never blocks for long. */
+const STORED_CHUNK_BYTES = 16 * 1024
 
 interface ZipEntry {
   name: string
@@ -169,18 +171,36 @@ export class ZipArchive {
 
   async *#decompress(entry: ZipEntry, data: Buffer): AsyncGenerator<Buffer> {
     if (entry.method === STORED) {
-      yield data
+      for (let at = 0; at < data.length; at += STORED_CHUNK_BYTES) {
+        yield data.subarray(at, at + STORED_CHUNK_BYTES)
+      }
       return
     }
     if (entry.method !== DEFLATED) {
       throw malformed(`"${entry.name}" uses an unsupported compression method`)
     }
+    const { maxCompressionRatio } = this.#limits
     const inflate = createInflateRaw()
     inflate.end(data)
+    let size = 0
     try {
-      yield* inflate
+      for await (const chunk of inflate as AsyncIterable<Buffer>) {
+        size += chunk.length
+        // Measured on the input really used: padding after the compressed data earns nothing.
+        if (size > Math.max(RATIO_FLOOR_BYTES, inflate.bytesWritten * maxCompressionRatio)) {
+          debug('rejecting entry %s exceeding its compression ratio', entry.name)
+          throw new E_SPREADSHEET_TOO_LARGE(
+            `The .xlsx archive exceeds the ${maxCompressionRatio}:1 compression ratio limit.`
+          )
+        }
+        yield chunk
+      }
     } catch (error) {
+      if (error instanceof E_SPREADSHEET_TOO_LARGE) throw error
       throw malformed(`"${entry.name}" cannot be decompressed`, error)
+    }
+    if (inflate.bytesWritten !== data.length) {
+      throw malformed(`"${entry.name}" has data after its end`)
     }
   }
 
@@ -190,19 +210,12 @@ export class ZipArchive {
     if (!entry) throw malformed(`"${name}" is missing`)
 
     const data = this.#locateData(entry)
-    const ratioLimit = Math.max(RATIO_FLOOR_BYTES, data.length * this.#limits.maxCompressionRatio)
     let size = 0
     let checksum = 0
     for await (const chunk of this.#decompress(entry, data)) {
       size += chunk.length
       this.#inflatedBytes += chunk.length
       if (this.#inflatedBytes > this.#limits.maxUncompressedBytes) this.#refuseExpansion()
-      if (size > ratioLimit) {
-        debug('rejecting entry %s exceeding its compression ratio', entry.name)
-        throw new E_SPREADSHEET_TOO_LARGE(
-          `The .xlsx archive exceeds the ${this.#limits.maxCompressionRatio}:1 compression ratio limit.`
-        )
-      }
       checksum = crc32(chunk, checksum)
       yield chunk
     }

@@ -44,7 +44,7 @@ export function classifyFormatCode(code: string): DateKind | null {
 export function formatDateSerial(serial: number, kind: DateKind, date1904: boolean): string | null {
   if (serial < 0) return null
   const total = Math.round(serial * MS_PER_DAY)
-  if (total < MS_PER_DAY && (kind === 'time' || !date1904)) {
+  if (serial < 1 && (kind === 'time' || !date1904)) {
     return new Date(total)
       .toISOString()
       .slice(11)

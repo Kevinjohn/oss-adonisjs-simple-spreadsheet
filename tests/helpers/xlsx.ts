@@ -7,6 +7,8 @@ export interface TestEntry {
   method?: number
   declaredSize?: number
   crc?: number
+  /** Bytes added after the compressed data and counted as part of it. */
+  padding?: number
   /** Move the sizes and offset into a ZIP64 field, as some streaming writers always do. */
   zip64?: boolean
 }
@@ -19,7 +21,8 @@ export function buildZip(entries: TestEntry[]): Buffer {
   for (const entry of entries) {
     const raw = Buffer.from(entry.content)
     const method = entry.method ?? 8
-    const data = method === 8 ? deflateRawSync(raw) : raw
+    const compressed = method === 8 ? deflateRawSync(raw) : raw
+    const data = Buffer.concat([compressed, Buffer.alloc(entry.padding ?? 0)])
     const name = Buffer.from(entry.name)
     const shared = Buffer.alloc(26)
     shared.writeUInt16LE(20, 0)

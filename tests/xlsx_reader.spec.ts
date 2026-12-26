@@ -190,7 +190,7 @@ test.group('xlsx reader', () => {
     entries.push({
       name: '_rels/.rels',
       content:
-        '<Relationships><Relationship Id="a" Type="http://x/officeDocument" Target="office/book2.xml"/></Relationships>',
+        '<Relationships><Relationship Id="a" Type="http://x/officeDocument" Target="/office/./book2.xml"/></Relationships>',
     })
     const zip64 = entries.map((entry) => ({ ...entry, zip64: true }))
     for (const bytes of [buildZip(entries), buildZip(zip64)]) {
@@ -253,13 +253,13 @@ test.group('xlsx reader', () => {
   })
 
   test('decodes escapes within one text run, not across two', async ({ assert }) => {
-    const runs = '<r><t>job_x00</t></r><r><t>41_id_x0042_</t></r>'
+    const runs = '<r><t>job_x00</t></r><r><t>41_id_x0042_ _X0043_</t></r>'
     assert.deepEqual(
       await cellsOf({
         strings: `<si>${runs}</si>`,
         rows: `<row><c t="s"><v>0</v></c><c t="inlineStr"><is>${runs}</is></c></row>`,
       }),
-      [['job_x0041_idB', 'job_x0041_idB']]
+      [['job_x0041_idB _X0043_', 'job_x0041_idB _X0043_']]
     )
   })
 
@@ -289,7 +289,7 @@ test.group('xlsx reader', () => {
 
   test('reads XML the same way however it is split into chunks', async ({ assert }) => {
     const document = Buffer.from(
-      `<?xml version="1.0"?><!-- a > b --><a x="1 > 0" y='&lt;"'>é&#x1F600;\r\n<![CDATA[<&]]]><b/></a>`
+      `<?xml version="1.0"?><!-- a > b --><a x="1 > 0" y='&lt;"'>é&#x1F600;&#00000000000000000000065;\r\n<![CDATA[<&]]]><b/></a>`
     )
     const eventsFor = async (size: number) => {
       const events: string[] = []
@@ -313,7 +313,7 @@ test.group('xlsx reader', () => {
     const expected = [
       '',
       '</a [["x","1 > 0"],["y","<\\""]]',
-      'é😀\n<&]',
+      'é😀A\n<&]',
       '<a/b []',
       '',
       '>b',
@@ -338,6 +338,7 @@ test.group('xlsx reader', () => {
       [1, 45351, '2024-02-29', '2028-03-01'],
       [2, 45351.573264, '2024-02-29T13:45:30.010', '2028-03-01T13:45:30.010'],
       [3, 0.5, '12:00:00', '12:00:00'],
+      [3, 0.999999999, '00:00:00', '00:00:00'],
       [3, 45351.5, '2024-02-29T12:00:00', '2028-03-01T12:00:00'],
       [4, 45351, '45351', '45351'],
       [5, 45351, '2024-02-29', '2028-03-01'],
@@ -565,6 +566,31 @@ test.group('xlsx resource limits', () => {
     assert.instanceOf(error, E_SPREADSHEET_TOO_LARGE)
     assert.isAbove(total, 512 * 1024)
     assert.isAtMost(total, 1024 * 1024)
+  })
+
+  test('padding an entry does not raise its compression allowance', async ({ assert }) => {
+    const bytesOf = (size: number) =>
+      buildZip([{ name: 'a', content: Buffer.alloc(size), padding: 60_000 }])
+    const readAll = async (bytes: Buffer) => {
+      const limits = resolveSpreadsheetLimits({ maxCompressionRatio: 10 })
+      for await (const chunk of new ZipArchive(bytes, limits).read('a')) assert.isNotEmpty(chunk)
+    }
+    const bomb = await catchError(() => readAll(bytesOf(500_000)))
+    assert.instanceOf(bomb, E_SPREADSHEET_TOO_LARGE)
+    assert.match(bomb.message, /10:1 compression ratio/)
+    const small = await catchError(() => readAll(bytesOf(1000)))
+    assert.instanceOf(small, E_SPREADSHEET_MALFORMED)
+    assert.match(small.message, /data after its end/)
+  })
+
+  test('hands on uncompressed entries in pieces', async ({ assert }) => {
+    const bytes = buildZip([{ name: 'a', content: Buffer.alloc(100_000), method: 0 }])
+    let total = 0
+    for await (const chunk of new ZipArchive(bytes, resolveSpreadsheetLimits()).read('a')) {
+      assert.isAtMost(chunk.length, 16 * 1024)
+      total += chunk.length
+    }
+    assert.equal(total, 100_000)
   })
 
   test('refuses text longer than a cell before decoding it', async ({ assert }) => {

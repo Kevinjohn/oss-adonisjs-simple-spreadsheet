@@ -29,7 +29,7 @@ function escapeCellText(value: string): string {
     .toWellFormed()
     // Also before a character that is itself about to become an escape starting with "_".
     // eslint-disable-next-line no-control-regex
-    .replace(/_(?=x[0-9a-f]{4}[_\0-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF])/gi, '_x005F_')
+    .replace(/_(?=x[0-9a-fA-F]{4}[_\0-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF])/g, '_x005F_')
     .replace(
       // eslint-disable-next-line no-control-regex
       /[\0-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/g,

@@ -156,6 +156,9 @@ Up to `maxBytes` of the file is held in memory; rows are read in small pieces. D
 declarations, unsafe entry names, encrypted entries and damaged archives fail with
 `E_SPREADSHEET_MALFORMED`.
 
+As with CSV, a fault near the end of a file is found after `rows()` has delivered the rows before it.
+`importer.apply()` reads the whole file before it commits anything.
+
 ## Not supported
 
 Legacy `.xls`, `.ods`, macros, password-protected workbooks, images, charts, pivot tables and cell

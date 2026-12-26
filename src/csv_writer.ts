@@ -294,6 +294,9 @@ export class SimpleSpreadsheetWriter {
       )
     }
 
+    // Encoders may hold rows back to compress them together.
+    if (payload.length === 0) return
+
     if (typeof payload === 'string' ? sink.write(payload, 'utf8') : sink.write(payload)) {
       if (this.#sinkError) throw this.#sinkError
       return

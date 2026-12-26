@@ -95,7 +95,7 @@ async function readRelationships(
       const target = attributes.get('Target') ?? ''
       relationships.set(attributes.get('Id') ?? '', {
         type: posix.basename(attributes.get('Type') ?? ''),
-        path: target.startsWith('/') ? target.slice(1) : posix.join(folder, target),
+        path: posix.join('/', target.startsWith('/') ? '' : folder, target).slice(1),
       })
     },
   })
@@ -177,7 +177,7 @@ function appendText(text: string, piece: string, rowNumber?: number): string {
 /** Decodes the `_xHHHH_` form Excel uses for characters XML cannot hold. */
 function decodeEscapes(value: string): string {
   if (!value.includes('_x')) return value
-  return value.replace(/_x([0-9a-f]{4})_/gi, (_, hex: string) =>
+  return value.replace(/_x([0-9a-fA-F]{4})_/g, (_, hex: string) =>
     String.fromCharCode(Number.parseInt(hex, 16))
   )
 }

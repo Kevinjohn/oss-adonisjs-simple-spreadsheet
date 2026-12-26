@@ -3,7 +3,7 @@ import { E_SPREADSHEET_MALFORMED } from '../errors.ts'
 const MAX_DEPTH = 64
 const MAX_TAG_LENGTH = 1024 * 1024
 /** Longest accepted `&…;` reference, enough for `&#x10FFFF;` with leading zeros. */
-const MAX_REFERENCE_LENGTH = 16
+const MAX_REFERENCE_LENGTH = 64
 
 // Characters XML 1.0 does not allow in a document, in any form.
 // eslint-disable-next-line no-control-regex

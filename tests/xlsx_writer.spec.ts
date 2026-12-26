@@ -153,6 +153,7 @@ test.group('xlsx writer', () => {
     const slow = new Writable({
       highWaterMark: 1,
       write(chunk, _encoding, done) {
+        assert.isNotEmpty(chunk)
         chunks.push(chunk)
         setImmediate(done)
       },
