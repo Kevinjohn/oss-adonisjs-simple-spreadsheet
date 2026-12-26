@@ -121,7 +121,11 @@ export interface TabularRowContext {
 
 /** Writes one file. Each method returns the output that is ready, which may be empty. */
 export interface TabularEncoder {
-  /** Encodes one row. Must leave the encoder unchanged when it throws. */
+  /**
+   * Encodes one row. The encoder applies `formulaHandling` to every text cell itself, with
+   * `applyFormulaHandling()`: the writer passes cells on unchecked. It must be unchanged after it
+   * throws.
+   */
   writeRow(cells: readonly CsvCellInput[], context: TabularRowContext): string | Uint8Array
   /** Ends the current sheet and starts another. Absent for formats without sheets. */
   addSheet?(name: string): string | Uint8Array
@@ -135,7 +139,10 @@ export interface TabularFormatDriver {
   readonly extension: string
   /** `Content-Type` used by `SimpleSpreadsheetWriter.streamDownload()`. */
   readonly contentType: string
-  /** Streams raw records while enforcing `options.limits`. */
+  /**
+   * Streams raw records. The driver enforces `options.limits`, which readers and importers pass with
+   * every default filled in.
+   */
   read(source: CsvSourceInput, options?: TabularReadOptions): AsyncIterable<RawTabularRecord>
   /** Lists sheet names in workbook order. Absent for formats without sheets. */
   getSheetNames?(source: CsvSourceInput, limits?: SpreadsheetLimits): Promise<string[]>

@@ -2,10 +2,9 @@ import { InvalidArgumentsException } from '@adonisjs/core/exceptions'
 import { E_SPREADSHEET_TOO_LARGE } from '../errors.ts'
 import { applyFormulaHandling } from '../formula_protection.ts'
 import type { CsvCellInput, FormulaHandling, TabularEncoder, TabularRowContext } from '../types.ts'
-import { MAX_SHEET_COLUMNS, MAX_SHEET_ROWS } from './workbook_reader.ts'
+import { MAX_CELL_LENGTH, MAX_SHEET_COLUMNS, MAX_SHEET_ROWS } from './workbook_reader.ts'
 import { ZipWriter } from './zip_writer.ts'
 
-const MAX_CELL_LENGTH = 32_767
 const MAX_SHEET_NAME_LENGTH = 31
 /** Rows are compressed together once this much XML is waiting. */
 const FLUSH_LENGTH = 64 * 1024
@@ -31,10 +30,11 @@ function escapeCellText(value: string): string {
     .replace(/_(?=x[0-9a-f]{4}_)/gi, '_x005F_')
     .replace(
       // eslint-disable-next-line no-control-regex
-      /[\0-\x08\x0B-\x1F￾￿]/g,
+      /[\0-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/g,
       (character) => `_x${character.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}_`
     )
-  return escapeXml(encoded)
+  // XML would read a plain carriage return as a line feed.
+  return escapeXml(encoded).replaceAll('\r', '&#13;')
 }
 
 function columnName(index: number): string {
@@ -50,12 +50,11 @@ function sanitizeSheetName(raw: string): string {
   const name = raw
     .toWellFormed()
     // eslint-disable-next-line no-control-regex
-    .replace(/[[\]:*?/\\\0-\x1F￾￿]/g, '_')
+    .replace(/[[\]:*?/\\\0-\x1F\uFFFE\uFFFF]/g, '_')
     .slice(0, MAX_SHEET_NAME_LENGTH)
     // Drop half a character left by the cut.
     .replace(/[\uD800-\uDBFF]$/, '')
-    .replace(/^'+|'+$/g, '')
-    .trim()
+    .replace(/^['\s]+|['\s]+$/g, '')
   if (name.length === 0) {
     throw new InvalidArgumentsException('Invalid sheet name: expected at least one character.')
   }

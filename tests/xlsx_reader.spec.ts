@@ -12,8 +12,10 @@ import {
   defineImporter,
   type SpreadsheetLimits,
 } from '../index.ts'
+import { resolveSpreadsheetLimits } from '../src/csv_parser.ts'
 import { xlsxDriver } from '../src/xlsx.ts'
 import { readXml } from '../src/xlsx/xml.ts'
+import { ZipArchive } from '../src/xlsx/zip_reader.ts'
 import {
   type TestWorkbook,
   buildWorkbook,
@@ -170,6 +172,33 @@ test.group('xlsx reader', () => {
     assert.deepEqual(await reader.getSheetNames(), ['Data'])
     const [row] = await reader.toArray()
     assert.equal(row.data[0], 'x')
+  })
+
+  test('finds a main part with another name and reads ZIP64 sizes', async ({ assert }) => {
+    const entries = workbookEntries({ rows: `<row>${text('A1', 'x')}</row>` })
+    entries[0].name = 'office/book2.xml'
+    entries[1].name = 'office/_rels/book2.xml.rels'
+    entries[2].name = 'office/worksheets/sheet1.xml'
+    entries.push({
+      name: '_rels/.rels',
+      content:
+        '<Relationships><Relationship Id="a" Type="http://x/officeDocument" Target="office/book2.xml"/></Relationships>',
+    })
+    const zip64 = entries.map((entry) => ({ ...entry, zip64: true }))
+    for (const bytes of [buildZip(entries), buildZip(zip64)]) {
+      const [row] = await read(bytes).toArray()
+      assert.equal(row.data[0], 'x')
+    }
+  })
+
+  test('keeps long identifiers exact and skips rows of blank formulas', async ({ assert }) => {
+    const blank = '<row><c t="str"><f>IF(A1="","",A1)</f><v></v></c></row>'
+    assert.deepEqual(
+      await cellsOf({
+        rows: `<row><c><v>1234567890123456789</v></c><c><v>-9007199254740993</v></c><c><v>12</v></c></row>${blank}`,
+      }),
+      [['1234567890123456789', '-9007199254740993', '12']]
+    )
   })
 
   test('keeps sparse cells in their columns and skips blank rows', async ({ assert }) => {
@@ -394,6 +423,7 @@ test.group('xlsx importer', () => {
     )
     assert.instanceOf(shifted, E_SPREADSHEET_MALFORMED)
     assert.equal(shifted.rowNumber, 2)
+    assert.throws(() => importer.buildTemplate(), InvalidArgumentsException)
     const empty = await catchError(() => importer.preview(buildWorkbook(), undefined))
     assert.instanceOf(empty, E_SPREADSHEET_HEADERS)
   })
@@ -452,6 +482,44 @@ test.group('xlsx resource limits', () => {
     )
     assert.instanceOf(lying, E_SPREADSHEET_TOO_LARGE)
     assert.match(lying.message, /decompressed limit/)
+  })
+
+  test('decompresses in small pieces and never beyond the limit', async ({ assert }) => {
+    const bytes = buildZip([
+      { name: 'a', content: Buffer.alloc(10 * 1024 * 1024), declaredSize: 1 },
+    ])
+    const limits = resolveSpreadsheetLimits({
+      maxUncompressedBytes: 1024 * 1024,
+      maxCompressionRatio: 5000,
+    })
+    let total = 0
+    const error = await catchError(async () => {
+      for await (const chunk of new ZipArchive(bytes, limits).read('a')) {
+        assert.isAtMost(chunk.length, 64 * 1024)
+        total += chunk.length
+      }
+    })
+    assert.instanceOf(error, E_SPREADSHEET_TOO_LARGE)
+    assert.isAbove(total, 512 * 1024)
+    assert.isAtMost(total, 1024 * 1024)
+  })
+
+  test('refuses text longer than a cell before decoding it', async ({ assert }) => {
+    const escapes = '_x0041_'.repeat(32_768)
+    const limits = { maxCompressionRatio: 5000 }
+    const sources: TestWorkbook[] = [
+      { rows: `<row><c t="str"><v>${escapes}</v></c></row>` },
+      { rows: `<row><c><f>${escapes}</f></c></row>` },
+      { strings: `<si><t>${escapes}</t></si>` },
+    ]
+    for (const source of sources) {
+      const error = await catchError(() => cellsOf(source, limits))
+      assert.instanceOf(error, E_SPREADSHEET_TOO_LARGE)
+      assert.match(error.message, /32767-character limit/)
+    }
+    const longest = `<row><c t="str"><v>${escapes.slice(7)}</v></c></row>`
+    const [[cell]] = await cellsOf({ rows: longest }, limits)
+    assert.lengthOf(cell, 32_767)
   })
 
   test('counts decompressed bytes across entries', async ({ assert }) => {
@@ -591,6 +659,9 @@ test.group('xlsx hostile input', () => {
     const good = buildWorkbook({ rows: `<row>${text('A1', 'a')}</row>` })
     await assertMalformed(assert, good.subarray(0, good.length - 1), /no central directory/)
     await assertMalformed(assert, good.subarray(0, 10), /no central directory/)
+    const zip64 = buildZip([{ name: 'a', content: 'x', zip64: true }])
+    zip64.writeUInt16LE(0x99, zip64.indexOf(Buffer.from([1, 0, 24, 0])))
+    await assertMalformed(assert, zip64, /no readable size/)
     const missing = workbookEntries()
     await assertMalformed(assert, buildZip([missing[0]]), /workbook\.xml\.rels" is missing/)
 

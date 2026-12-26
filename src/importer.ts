@@ -259,7 +259,7 @@ export class CsvImporter<
     const stream = (this.#definition.driver ?? csvDriver).read(source, {
       sheet: this.#definition.sheet,
       delimiter: this.#definition.delimiter,
-      limits: this.#definition.limits,
+      limits: resolveSpreadsheetLimits(this.#definition.limits),
       countFirstRowAsHeader: true,
     })
 
@@ -443,7 +443,8 @@ export class CsvImporter<
   }
 
   /**
-   * Generates a starter CSV template from this importer's column schema.
+   * Generates a starter CSV template from this importer's column schema. Throws when the importer
+   * has another `driver`, which could not read the template back.
    *
    * @example
    * ```ts
@@ -451,6 +452,11 @@ export class CsvImporter<
    * ```
    */
   buildTemplate(options?: { filename?: string }): CsvTemplateFile {
+    if (this.#definition.driver) {
+      throw new InvalidArgumentsException(
+        'Cannot build a CSV template for an importer that reads another format.'
+      )
+    }
     return buildCsvTemplate(this.#definition.columns, {
       filename: options?.filename,
       delimiter: this.#definition.delimiter,

@@ -7,7 +7,7 @@ const MAX_REFERENCE_LENGTH = 16
 
 // Characters XML 1.0 does not allow in a document, in any form.
 // eslint-disable-next-line no-control-regex
-const FORBIDDEN_CHARACTER = /[\0-\x08\x0B\x0C\x0E-\x1F￾￿]/
+const FORBIDDEN_CHARACTER = /[\0-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/
 const ATTRIBUTE = /\s+([^\s=/>"'<]+)\s*=\s*(?:"([^"<]*)"|'([^'<]*)')/y
 const TAG_NAME = /[^\s/>"'<=]+/y
 

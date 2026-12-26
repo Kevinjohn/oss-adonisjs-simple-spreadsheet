@@ -40,6 +40,9 @@ const csvImporter = defineImporter(definition)
 const xlsxImporter = defineImporter({ ...definition, driver: xlsxDriver() })
 ```
 
+`buildTemplate()` writes CSV, so it throws on an importer that has a `driver`. Build an `.xlsx` template
+with a writer instead.
+
 ## Read rows
 
 ```ts
@@ -71,6 +74,9 @@ Every value arrives as a string, as it does from CSV:
 | Error              | `'#N/A'`, `'#REF!'` and so on                                     |
 | Empty              | `''`; later cells keep their columns                              |
 
+A value to the right of the last header fails with `E_SPREADSHEET_MALFORMED`, because no column could
+receive it. Excel's own CSV export pads the header row, so the same note beside a table passes there.
+
 ## Formulas
 
 Formulas are never evaluated. `formulaHandling` decides what a formula cell returns:
@@ -80,6 +86,9 @@ Formulas are never evaluated. `formulaHandling` decides what a formula cell retu
 | `'reject'` | `E_SPREADSHEET_FORMULA`, or a row error in an importer's preview |
 | `'escape'` | `"'=SUM(A1:A2)"`                                                 |
 | `'allow'`  | `'3'`, or `'=SUM(A1:A2)'` when the file has no stored result     |
+
+When a formula is filled down, Excel stores its text once. The cells below return only `'=` under
+`'escape'`. A row whose formulas all show nothing is skipped like any other blank row.
 
 As with CSV, importers reject by default and the raw reader allows. The same check covers any text that
 starts like a formula, including negative numbers, so set `formulaHandling: 'allow'` on signed numeric

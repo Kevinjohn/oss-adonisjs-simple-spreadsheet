@@ -261,7 +261,7 @@ export class SimpleSpreadsheetReader {
     if (!this.#driver.getSheetNames) {
       throw new InvalidArgumentsException('Cannot list sheets: this format has no sheets.')
     }
-    return this.#driver.getSheetNames(this.#source, this.#limits)
+    return this.#driver.getSheetNames(this.#source, resolveSpreadsheetLimits(this.#limits))
   }
 
   /**
@@ -411,7 +411,7 @@ export class SimpleSpreadsheetReader {
   #read(countFirstRowAsHeader: boolean): AsyncIterable<RawTabularRecord> {
     return this.#driver.read(this.#source, {
       delimiter: this.#delimiter,
-      limits: this.#limits,
+      limits: resolveSpreadsheetLimits(this.#limits),
       sheet: this.#sheet,
       countFirstRowAsHeader,
     })

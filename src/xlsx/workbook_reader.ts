@@ -23,8 +23,16 @@ import { ZipArchive } from './zip_reader.ts'
 export const MAX_SHEET_ROWS = 1_048_576
 export const MAX_SHEET_COLUMNS = 16_384
 
-const WORKBOOK_PATH = 'xl/workbook.xml'
-const RELATIONSHIPS_PATH = 'xl/_rels/workbook.xml.rels'
+/** Characters in one cell, by Excel's limit. */
+export const MAX_CELL_LENGTH = 32_767
+/** The same limit before decoding, where one character can take seven (`_x0041_`). */
+const MAX_RAW_TEXT_LENGTH = MAX_CELL_LENGTH * 7
+
+const PACKAGE_RELATIONSHIPS_PATH = '_rels/.rels'
+const DEFAULT_WORKBOOK_PATH = 'xl/workbook.xml'
+
+const NOT_A_WORKBOOK =
+  'This file is not an .xlsx workbook. Save it as .xlsx from your spreadsheet application.'
 
 const ZIP_MAGIC = Buffer.from([0x50, 0x4b, 0x03, 0x04])
 const OLE2_MAGIC = Buffer.from([0xd0, 0xcf, 0x11, 0xe0])
@@ -64,8 +72,47 @@ function assertXlsxBytes(bytes: Buffer): void {
   throw new E_SPREADSHEET_MALFORMED(
     magic.equals(OLE2_MAGIC)
       ? 'This is a legacy .xls or password-protected workbook. Save it without a password as .xlsx or CSV UTF-8.'
-      : 'This file is not an .xlsx workbook.'
+      : NOT_A_WORKBOOK
   )
+}
+
+interface Relationship {
+  type: string
+  path: string
+}
+
+/** Reads a relationships part, resolving its targets against `folder`. */
+async function readRelationships(
+  archive: ZipArchive,
+  path: string,
+  folder: string
+): Promise<Map<string, Relationship>> {
+  const relationships = new Map<string, Relationship>()
+  await readXml(archive.read(path), {
+    open(name, attributes) {
+      if (name !== 'Relationship') return
+      const target = attributes.get('Target') ?? ''
+      relationships.set(attributes.get('Id') ?? '', {
+        type: posix.basename(attributes.get('Type') ?? ''),
+        path: target.startsWith('/') ? target.slice(1) : posix.join(folder, target),
+      })
+    },
+  })
+  return relationships
+}
+
+function findPath(relationships: Map<string, Relationship>, type: string): string | undefined {
+  return [...relationships.values()].find((relationship) => relationship.type === type)?.path
+}
+
+/** Finds the main part, which some producers do not call `xl/workbook.xml`. */
+async function findWorkbookPath(archive: ZipArchive): Promise<string> {
+  const declared = archive.has(PACKAGE_RELATIONSHIPS_PATH)
+    ? findPath(await readRelationships(archive, PACKAGE_RELATIONSHIPS_PATH, ''), 'officeDocument')
+    : undefined
+  const path = declared ?? DEFAULT_WORKBOOK_PATH
+  if (!archive.has(path)) throw new E_SPREADSHEET_MALFORMED(NOT_A_WORKBOOK)
+  return path
 }
 
 async function openWorkbook(
@@ -76,13 +123,11 @@ async function openWorkbook(
   const bytes = await readSource(source, limits.maxBytes)
   assertXlsxBytes(bytes)
   const archive = new ZipArchive(bytes, limits)
-  if (!archive.has(WORKBOOK_PATH)) {
-    throw new E_SPREADSHEET_MALFORMED('This file is not an .xlsx workbook.')
-  }
+  const workbookPath = await findWorkbookPath(archive)
 
   let date1904 = false
   const declared: Array<{ name: string; relationshipId: string }> = []
-  await readXml(archive.read(WORKBOOK_PATH), {
+  await readXml(archive.read(workbookPath), {
     open(name, attributes, parent) {
       if (name === 'workbookPr' && parent === 'workbook') {
         date1904 = ['1', 'true'].includes(attributes.get('date1904') ?? '')
@@ -93,20 +138,12 @@ async function openWorkbook(
     },
   })
 
-  const relationships = new Map<string, { type: string; path: string }>()
-  await readXml(archive.read(RELATIONSHIPS_PATH), {
-    open(name, attributes) {
-      if (name !== 'Relationship') return
-      const target = attributes.get('Target') ?? ''
-      relationships.set(attributes.get('Id') ?? '', {
-        type: posix.basename(attributes.get('Type') ?? ''),
-        path: target.startsWith('/') ? target.slice(1) : posix.join('xl', target),
-      })
-    },
-  })
-
-  const findPath = (type: string) =>
-    [...relationships.values()].find((relationship) => relationship.type === type)?.path
+  const folder = posix.dirname(workbookPath)
+  const relationships = await readRelationships(
+    archive,
+    posix.join(folder, '_rels', `${posix.basename(workbookPath)}.rels`),
+    folder
+  )
   return {
     archive,
     limits,
@@ -116,9 +153,21 @@ async function openWorkbook(
       // Chart sheets and macro sheets have no rows.
       return relationship?.type === 'worksheet' ? [{ name, path: relationship.path }] : []
     }),
-    sharedStringsPath: findPath('sharedStrings'),
-    stylesPath: findPath('styles'),
+    sharedStringsPath: findPath(relationships, 'sharedStrings'),
+    stylesPath: findPath(relationships, 'styles'),
   }
+}
+
+/** Joins two pieces of cell text, refusing more than a cell can hold before any of it is decoded. */
+function appendText(text: string, piece: string, rowNumber?: number): string {
+  if (text.length + piece.length > MAX_RAW_TEXT_LENGTH) {
+    debug('rejecting text longer than one cell can hold')
+    throw new E_SPREADSHEET_TOO_LARGE(
+      `Cell text exceeds Excel's ${MAX_CELL_LENGTH}-character limit.`,
+      { rowNumber }
+    )
+  }
+  return text + piece
 }
 
 /** Decodes the `_xHHHH_` form Excel uses for characters XML cannot hold. */
@@ -145,7 +194,7 @@ async function readSharedStrings({ archive, limits, sharedStringsPath }: Workboo
       isCapturing = isStringText(name, parent, 'si')
     },
     text(value) {
-      if (isCapturing) current += value
+      if (isCapturing) current = appendText(current, value)
     },
     close(name) {
       isCapturing = false
@@ -279,7 +328,9 @@ class SheetRecords {
     if (!Number.isFinite(number)) throw this.#malformed('has an invalid number')
     const kind = this.#dateStyles[this.#style]
     const date = kind ? formatDateSerial(number, kind, this.#workbook.date1904) : null
-    return date ?? String(number)
+    if (date !== null) return date
+    // Identifiers can be longer than a JavaScript number keeps exactly.
+    return !Number.isSafeInteger(number) && /^-?\d+$/.test(raw) ? raw : String(number)
   }
 
   #readValue(raw: string): string {
@@ -335,7 +386,11 @@ class SheetRecords {
   }
 
   #closeRow(): void {
-    if (this.#cells.every((cell) => cell.trim().length === 0)) return
+    // A formula showing nothing, such as one filled down past the data, does not make a row.
+    const isBlank = this.#cells.every(
+      (cell, index) => (this.#cachedValues.get(index) ?? cell).trim().length === 0
+    )
+    if (isBlank) return
     this.#emittedCount += 1
     const dataRows = this.#countFirstRowAsHeader ? this.#emittedCount - 1 : this.#emittedCount
     const { maxRows } = this.#workbook.limits
@@ -366,8 +421,11 @@ class SheetRecords {
   }
 
   text(value: string): void {
-    if (this.#capturing === 'value') this.#value += value
-    if (this.#capturing === 'formula') this.#formula += value
+    if (this.#capturing === 'value') {
+      this.#value = appendText(this.#value ?? '', value, this.#rowNumber)
+    } else if (this.#capturing === 'formula') {
+      this.#formula = appendText(this.#formula ?? '', value, this.#rowNumber)
+    }
   }
 
   close(name: string, parent: string): void {

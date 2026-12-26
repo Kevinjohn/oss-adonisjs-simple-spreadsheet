@@ -130,10 +130,10 @@ export class SimpleSpreadsheetWriter {
     reject: (error: Error) => void
   } | null = null
 
-  private constructor(sink: Writable | null, options: CsvWriterOptions = {}) {
+  private constructor(sink: Writable | null, encoder: TabularEncoder) {
     this.#sink = sink
     this.#chunks = []
-    this.#encoder = createEncoder(options)
+    this.#encoder = encoder
     if (sink) {
       sink.on('error', this.#onSinkError)
       sink.on('close', this.#onSinkClose)
@@ -184,7 +184,7 @@ export class SimpleSpreadsheetWriter {
    * ```
    */
   static toMemory(options: CsvWriterOptions = {}): SimpleSpreadsheetWriter {
-    return new SimpleSpreadsheetWriter(null, options)
+    return new SimpleSpreadsheetWriter(null, createEncoder(options))
   }
 
   /**
@@ -199,9 +199,9 @@ export class SimpleSpreadsheetWriter {
     if (typeof filePath !== 'string' || filePath.trim().length === 0) {
       throw new InvalidArgumentsException('Invalid filePath: expected a non-empty file path.')
     }
-    // Validate options before the file is created or truncated.
-    createEncoder(options)
-    return new SimpleSpreadsheetWriter(createWriteStream(filePath, { encoding: 'utf8' }), options)
+    // Validates the options before the file is created or truncated.
+    const encoder = createEncoder(options)
+    return new SimpleSpreadsheetWriter(createWriteStream(filePath, { encoding: 'utf8' }), encoder)
   }
 
   /**
@@ -213,7 +213,7 @@ export class SimpleSpreadsheetWriter {
    * ```
    */
   static toWritable(writable: Writable, options: CsvWriterOptions = {}): SimpleSpreadsheetWriter {
-    return new SimpleSpreadsheetWriter(writable, options)
+    return new SimpleSpreadsheetWriter(writable, createEncoder(options))
   }
 
   /**
@@ -308,8 +308,11 @@ export class SimpleSpreadsheetWriter {
     })
   }
 
-  /** Checks the writer state before `encode` runs, so a refused call never advances the encoder. */
-  async #emit(encode: () => string | Uint8Array): Promise<void> {
+  /**
+   * Runs each step and writes its output, refusing any other write until all are done. The writer
+   * state is checked first, so a refused call never advances the encoder.
+   */
+  async #emit(...steps: Array<() => string | Uint8Array>): Promise<void> {
     if (this.#closed) {
       throw new E_SPREADSHEET_WRITER_STATE('Cannot write to a closed SimpleSpreadsheetWriter.')
     }
@@ -320,24 +323,41 @@ export class SimpleSpreadsheetWriter {
     }
     this.#writing = true
     try {
-      const payload = encode()
-      if (this.#sink) {
-        await this.#writeToSink(payload)
-      } else {
-        this.#chunks.push(payload)
+      for (const encode of steps) {
+        const payload = encode()
+        if (this.#sink) {
+          await this.#writeToSink(payload)
+        } else {
+          this.#chunks.push(payload)
+        }
       }
     } finally {
       this.#writing = false
     }
   }
 
-  async #writeLine(cells: readonly CsvCellInput[], columns?: readonly string[]): Promise<void> {
-    await this.#emit(() => {
-      const chunk = this.#encoder.writeRow(cells, { rowNumber: this.#sheetLines + 1, columns })
-      // Counted before anything is awaited, so an overlapping call sees that writing has begun.
-      this.#sheetLines += 1
-      return chunk
+  #assertNothingWritten(): void {
+    if (this.#headers !== null || this.#sheetLines > 0) {
+      throw new E_SPREADSHEET_WRITER_STATE(
+        'Cannot call addHeader() after a header or data row has already been written.'
+      )
+    }
+  }
+
+  #encodeLine(cells: readonly CsvCellInput[]): string | Uint8Array {
+    const chunk = this.#encoder.writeRow(cells, {
+      rowNumber: this.#sheetLines + 1,
+      columns: this.#headers ?? undefined,
     })
+    this.#sheetLines += 1
+    return chunk
+  }
+
+  #encodeHeader(headers: readonly string[]): string | Uint8Array {
+    const chunk = this.#encoder.writeRow(headers, { rowNumber: 1, columns: headers })
+    this.#headers = [...headers]
+    this.#sheetLines = 1
+    return chunk
   }
 
   /**
@@ -349,13 +369,8 @@ export class SimpleSpreadsheetWriter {
    * ```
    */
   async addHeader(headers: readonly string[]): Promise<this> {
-    if (this.#headers !== null || this.#sheetLines > 0) {
-      throw new E_SPREADSHEET_WRITER_STATE(
-        'Cannot call addHeader() after a header or data row has already been written.'
-      )
-    }
-    await this.#writeLine(headers, headers)
-    this.#headers = [...headers]
+    this.#assertNothingWritten()
+    await this.#emit(() => this.#encodeHeader(headers))
     return this
   }
 
@@ -370,18 +385,22 @@ export class SimpleSpreadsheetWriter {
    */
   async addRow(row: readonly CsvCellInput[] | Record<string, CsvCellInput>): Promise<this> {
     if (Array.isArray(row)) {
-      await this.#writeLine(row, this.#headers ?? undefined)
+      await this.#emit(() => this.#encodeLine(row))
       this.#rowCount += 1
       return this
     }
 
     const record = row as Record<string, CsvCellInput>
-    if (!this.#headers) {
-      await this.addHeader(Object.keys(record))
+    const encodeRecord = () =>
+      this.#encodeLine(
+        this.#headers!.map((key) => (Object.hasOwn(record, key) ? record[key] : undefined))
+      )
+    if (this.#headers) {
+      await this.#emit(encodeRecord)
+    } else {
+      this.#assertNothingWritten()
+      await this.#emit(() => this.#encodeHeader(Object.keys(record)), encodeRecord)
     }
-    const headers = this.#headers!
-    const ordered = headers.map((key) => (Object.hasOwn(record, key) ? record[key] : undefined))
-    await this.#writeLine(ordered, headers)
     this.#rowCount += 1
     return this
   }
@@ -468,6 +487,11 @@ export class SimpleSpreadsheetWriter {
     }
     if (sink.writableFinished) {
       this.#detachSinkListeners()
+      if (this.#encoder.finish) {
+        throw new E_SPREADSHEET_WRITER_STATE(
+          'Underlying writable stream ended before the file was complete.'
+        )
+      }
       return
     }
     if (this.#sinkClosed || sink.destroyed) {

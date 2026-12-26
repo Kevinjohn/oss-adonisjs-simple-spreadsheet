@@ -9,7 +9,8 @@
   against it, and file extensions are ignored.
 - **Workbooks are buffered compressed, streamed decompressed.** A ZIP directory is at the end of the
   file, so up to `maxBytes` of compressed input is held in memory. Entries are decompressed in small
-  chunks, and every limit is checked on the bytes produced, not on the sizes the archive declares.
+  chunks and limited by the bytes they really produce. The sizes an archive declares are only used to
+  refuse it sooner.
 - **Formula cells keep both sides.** A driver returns the formula text as the cell and its stored result
   beside it. `'reject'` and `'escape'` act on the formula, as they do for CSV; `'allow'` returns the
   stored result. Nothing is ever evaluated.

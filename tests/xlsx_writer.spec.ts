@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { Readable } from 'node:stream'
+import { type Readable, Writable } from 'node:stream'
 import { buffer } from 'node:stream/consumers'
 import { test } from '@japa/runner'
 import { InvalidArgumentsException } from '@adonisjs/core/exceptions'
@@ -32,7 +32,7 @@ async function part(bytes: Buffer, name: string): Promise<string> {
 test.group('xlsx writer', () => {
   test('round-trips every cell type through toMemory()', async ({ assert }) => {
     const writer = toMemory()
-    const awkward = ' <a> & "b"\r\n\t\u0001 _x0041_ _x005F_ 😀 ￿ '
+    const awkward = ' <a> & "b"\r\n\t\u0001 _x0041_ _x005F_ 😀 \uFFFF '
     await writer.addRow({
       text: awkward,
       number: -1.5,
@@ -59,6 +59,8 @@ test.group('xlsx writer', () => {
       }
     )
     const sheet = await part(writer.toBuffer(), 'xl/worksheets/sheet1.xml')
+    // Readers other than Excel do not decode _x000D_.
+    assert.include(sheet, '&#13;\n')
     assert.include(sheet, '<c r="B2"><v>-1.5</v></c><c r="C2" t="b"><v>1</v></c>')
   })
 
@@ -124,9 +126,29 @@ test.group('xlsx writer', () => {
     assert.deepEqual(await reader.fromSheet(3).toArray(), [])
   })
 
+  test('keeps a first row on its sheet when addNewSheet() is not awaited after it', async ({
+    assert,
+  }) => {
+    const writer = toMemory({ sheetName: 'A' })
+    await Promise.all([writer.addRow({ name: 'Ada' }), writer.addNewSheet('B')])
+    await writer.close()
+    const rows = await open(writer.toBuffer()).fromSheetName('A').toArray()
+    assert.equal(rows[0].data.name, 'Ada')
+  })
+
+  test('close() fails when the stream ended before the workbook was complete', async ({
+    assert,
+  }) => {
+    const sink = new Writable({ write: (_chunk, _encoding, done) => done() })
+    const writer = SimpleSpreadsheetWriter.toWritable(sink, { driver })
+    await writer.addRow(['a'])
+    await new Promise<void>((resolve) => void sink.end(resolve))
+    await assert.rejects(() => writer.close(), E_SPREADSHEET_WRITER_STATE)
+  })
+
   test('refuses unusable sheet names', async ({ assert, fs }) => {
     assert.throws(() => toMemory({ sheetName: "''" }), InvalidArgumentsException)
-    const writer = toMemory({ sheetName: 'Data' })
+    const writer = toMemory({ sheetName: " 'Data' " })
     await assert.rejects(() => writer.addNewSheet('data'), InvalidArgumentsException)
     await assert.rejects(() => writer.addNewSheet(' '), InvalidArgumentsException)
     await writer.close()

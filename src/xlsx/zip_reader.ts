@@ -11,6 +11,10 @@ const CENTRAL_HEADER_SIZE = 46
 const END_RECORD_SIZE = 22
 const MAX_COMMENT_SIZE = 0xffff
 
+/** Marks a value that is in the ZIP64 extra field instead. */
+const IN_ZIP64_FIELD = 0xffffffff
+const ZIP64_FIELD = 0x0001
+
 const STORED = 0
 const DEFLATED = 8
 const ENCRYPTED_FLAG = 0x1
@@ -42,6 +46,23 @@ function findEndRecord(bytes: Buffer): number {
     }
   }
   throw malformed('it has no central directory')
+}
+
+/** Takes the real sizes and offset from the ZIP64 field, which some writers add to small files. */
+function applyZip64Field(entry: ZipEntry, extra: Buffer): void {
+  const missing = (['uncompressedSize', 'compressedSize', 'offset'] as const).filter(
+    (key) => entry[key] === IN_ZIP64_FIELD
+  )
+  if (missing.length === 0) return
+  for (let at = 0; at + 4 <= extra.length; at += 4 + extra.readUInt16LE(at + 2)) {
+    if (extra.readUInt16LE(at) !== ZIP64_FIELD) continue
+    if (at + 4 + missing.length * 8 > extra.length) break
+    for (const [index, key] of missing.entries()) {
+      entry[key] = Number(extra.readBigUInt64LE(at + 4 + index * 8))
+    }
+    return
+  }
+  throw malformed(`"${entry.name}" has no readable size`)
 }
 
 function assertSafeEntryName(name: string): void {
@@ -109,11 +130,13 @@ export class ZipArchive {
         uncompressedSize: bytes.readUInt32LE(at + 24),
         offset: bytes.readUInt32LE(at + 42),
       }
+      const extraEnd = nameEnd + bytes.readUInt16LE(at + 30)
+      applyZip64Field(entry, bytes.subarray(nameEnd, Math.min(extraEnd, end)))
       const key = name.toLowerCase()
       if (this.#entries.has(key)) throw malformed('it contains the same entry twice')
       this.#entries.set(key, entry)
       declaredBytes += entry.uncompressedSize
-      at = nameEnd + bytes.readUInt16LE(at + 30) + bytes.readUInt16LE(at + 32)
+      at = extraEnd + bytes.readUInt16LE(at + 32)
     }
     // Refuse early on what the archive admits to; `read()` enforces the real size.
     if (declaredBytes > this.#limits.maxUncompressedBytes) this.#refuseExpansion()

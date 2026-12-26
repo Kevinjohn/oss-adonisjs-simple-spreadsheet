@@ -7,6 +7,8 @@ export interface TestEntry {
   method?: number
   declaredSize?: number
   crc?: number
+  /** Move the sizes and offset into a ZIP64 field, as some streaming writers always do. */
+  zip64?: boolean
 }
 
 /** Builds a ZIP archive byte by byte, independently of the package's own writer. */
@@ -29,19 +31,35 @@ export function buildZip(entries: TestEntry[]): Buffer {
     shared.writeUInt16LE(name.length, 22)
     const position = Buffer.alloc(14)
     position.writeUInt32LE(offset, 10)
+    const central = Buffer.from(shared)
+    let extra = Buffer.alloc(0)
+    if (entry.zip64) {
+      extra = Buffer.alloc(28)
+      extra.writeUInt16LE(0x0001, 0)
+      extra.writeUInt16LE(24, 2)
+      extra.writeBigUInt64LE(BigInt(raw.length), 4)
+      extra.writeBigUInt64LE(BigInt(data.length), 12)
+      extra.writeBigUInt64LE(BigInt(offset), 20)
+      // An unrelated field first, to be skipped.
+      extra = Buffer.concat([Buffer.from([0x55, 0x54, 1, 0, 0]), extra])
+      central.writeUInt32LE(0xffffffff, 14)
+      central.writeUInt32LE(0xffffffff, 18)
+      central.writeUInt16LE(extra.length, 24)
+      position.writeUInt32LE(0xffffffff, 10)
+    }
     const body = Buffer.concat([Buffer.from('PK\x03\x04'), shared, name, data])
     bodies.push(body)
-    directory.push(Buffer.from('PK\x01\x02\x14\x00'), shared, position, name)
+    directory.push(Buffer.from('PK\x01\x02\x14\x00'), central, position, name, extra)
     offset += body.length
   }
-  const central = Buffer.concat(directory)
+  const directoryBytes = Buffer.concat(directory)
   const end = Buffer.alloc(22)
   end.write('PK\x05\x06', 'latin1')
   end.writeUInt16LE(entries.length, 8)
   end.writeUInt16LE(entries.length, 10)
-  end.writeUInt32LE(central.length, 12)
+  end.writeUInt32LE(directoryBytes.length, 12)
   end.writeUInt32LE(offset, 16)
-  return Buffer.concat([...bodies, central, end])
+  return Buffer.concat([...bodies, directoryBytes, end])
 }
 
 export interface TestWorkbook {
