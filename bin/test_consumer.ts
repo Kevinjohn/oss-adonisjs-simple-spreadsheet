@@ -3,6 +3,7 @@ import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { readSuiteCandidate, writeSuiteEvidence } from './helpers/suite_candidate.ts'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const usage = 'Usage: pnpm test:consumer [--profile=floor|latest|all] [--package=<archive.tgz>]'
@@ -99,10 +100,17 @@ try {
 assert.equal(subpathBlocked, true)
 `
 
+const candidate = await readSuiteCandidate()
+if (candidate && (options.has('package') || profiles.length !== 1)) {
+  throw new Error('A readiness candidate needs one profile and no --package')
+}
+
 const work = await mkdtemp(join(tmpdir(), 'simple-spreadsheet-consumer-'))
 try {
   let tarballPath: string
-  if (options.has('package')) {
+  if (candidate) {
+    tarballPath = candidate.path
+  } else if (options.has('package')) {
     tarballPath = resolve(root, options.get('package')!)
   } else {
     run('pnpm', ['build'], root)
@@ -147,6 +155,10 @@ try {
     run('pnpm', ['install', '--no-frozen-lockfile', '--strict-peer-dependencies'], consumerDir)
     run('pnpm', ['exec', 'tsc', '--noEmit'], consumerDir)
     run('node', ['--experimental-strip-types', 'check.ts'], consumerDir)
+    if (candidate) {
+      const installed = join(consumerDir, 'node_modules/@kevinjohn/adonisjs-simple-spreadsheet')
+      await writeSuiteEvidence(candidate, installed, currentProfile, 'none')
+    }
   }
 } finally {
   await rm(work, { recursive: true, force: true })
