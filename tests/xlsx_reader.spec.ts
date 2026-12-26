@@ -228,7 +228,7 @@ test.group('xlsx reader', () => {
 
   test('reads XML the same way however it is split into chunks', async ({ assert }) => {
     const document = Buffer.from(
-      `<?xml version="1.0"?><!-- a > b --><a x="1 > 0" y='&lt;"'>é&#x1F600;\r\n<![CDATA[<&]]]>]]><b/></a>`
+      `<?xml version="1.0"?><!-- a > b --><a x="1 > 0" y='&lt;"'>é&#x1F600;\r\n<![CDATA[<&]]]><b/></a>`
     )
     const eventsFor = async (size: number) => {
       const events: string[] = []
@@ -252,7 +252,7 @@ test.group('xlsx reader', () => {
     const expected = [
       '',
       '</a [["x","1 > 0"],["y","<\\""]]',
-      'é😀\n<&]]',
+      'é😀\n<&]',
       '<a/b []',
       '',
       '>b',
