@@ -36,7 +36,7 @@ async function selectDriver(
   // Without CSV, the .xlsx driver gets every file and explains what is wrong with it.
   if (formats.includes('xlsx') && (isWorkbook || !formats.includes('csv'))) {
     // Loaded on demand, so applications that only receive CSV never load it.
-    const { xlsxDriver } = await import('./xlsx.ts')
+    const { xlsxDriver } = await import('./xlsx.js')
     return xlsxDriver()
   }
   if (isWorkbook) {
