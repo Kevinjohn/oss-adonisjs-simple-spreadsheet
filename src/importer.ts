@@ -2,6 +2,7 @@ import { InvalidArgumentsException } from '@adonisjs/core/exceptions'
 import { csvDriver, formatCsvRow } from './csv_driver.ts'
 import {
   assertValidDelimiter,
+  assertValidEncoding,
   assertValidHeaderOnRow,
   resolveSpreadsheetLimits,
 } from './csv_parser.ts'
@@ -290,6 +291,9 @@ export class CsvImporter<
     if (definition.delimiter !== undefined) {
       assertValidDelimiter(definition.delimiter)
     }
+    if (definition.encoding !== undefined) {
+      assertValidEncoding(definition.encoding)
+    }
     if (definition.headerOnRow !== undefined) {
       assertValidHeaderOnRow(definition.headerOnRow)
     }
@@ -317,11 +321,12 @@ export class CsvImporter<
   }
 
   async #evaluate(source: CsvSourceInput, context: TContext) {
-    const { driver, sheet, headerOnRow, delimiter, limits } = this.#definition
+    const { driver, sheet, headerOnRow, delimiter, encoding, limits } = this.#definition
     const options = {
       sheet,
       headerOnRow,
       delimiter,
+      encoding,
       limits: resolveSpreadsheetLimits(limits),
       countFirstRowAsHeader: true,
     }

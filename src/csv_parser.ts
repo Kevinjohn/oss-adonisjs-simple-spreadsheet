@@ -82,6 +82,23 @@ export function resolveSpreadsheetLimits(limits?: SpreadsheetLimits): Required<S
   }
 }
 
+/** Validates that `encoding` is a character encoding supported by `TextDecoder`. */
+export function assertValidEncoding(encoding: string): InstanceType<typeof TextDecoder> {
+  if (typeof encoding !== 'string' || encoding.trim().length === 0) {
+    throw new InvalidArgumentsException(
+      'Invalid encoding: expected a non-empty TextDecoder encoding label.'
+    )
+  }
+  try {
+    return new TextDecoder(encoding, { fatal: true })
+  } catch (error) {
+    throw new InvalidArgumentsException(
+      `Invalid encoding "${encoding}": unsupported TextDecoder encoding.`,
+      { cause: error }
+    )
+  }
+}
+
 /** Validates that a CSV field delimiter is a single safe character. */
 export function assertValidDelimiter(delimiter: string): void {
   if (
@@ -107,10 +124,13 @@ function isBlankUnquotedRow(cells: readonly string[], hadQuotes: boolean): boole
  */
 class CsvStateMachine {
   readonly #delimiter: string
+  readonly #encoding: string
+  readonly #encodingLabel: string
   readonly #limits: Required<SpreadsheetLimits>
   readonly #countFirstRowAsHeader: boolean
   readonly #headerOnRow: number | undefined
-  readonly #decoder = new TextDecoder('utf-8', { fatal: true })
+  readonly #preserveEmptyRows: boolean
+  readonly #decoder: InstanceType<typeof TextDecoder>
 
   #totalBytes = 0
   #pendingBytesInDecoder = false
@@ -131,8 +151,12 @@ class CsvStateMachine {
   constructor(options: CsvParserOptions = {}) {
     this.#delimiter = options.delimiter ?? ','
     assertValidDelimiter(this.#delimiter)
+    this.#encoding = options.encoding ?? 'utf-8'
+    this.#decoder = assertValidEncoding(this.#encoding)
+    this.#encodingLabel = this.#decoder.encoding === 'utf-8' ? 'UTF-8' : this.#encoding
     this.#limits = resolveSpreadsheetLimits(options.limits)
     this.#countFirstRowAsHeader = options.countFirstRowAsHeader ?? true
+    this.#preserveEmptyRows = options.preserveEmptyRows ?? false
     if (options.headerOnRow !== undefined) {
       this.#headerOnRow = assertValidHeaderOnRow(options.headerOnRow)
       assertPreambleWithinLimits(this.#headerOnRow, this.#limits)
@@ -164,7 +188,7 @@ class CsvStateMachine {
     this.#cells = []
     this.#rowHadQuotes = false
 
-    if (isBlankUnquotedRow(current, hadQuotes)) return null
+    if (!this.#preserveEmptyRows && isBlankUnquotedRow(current, hadQuotes)) return null
 
     if (this.#headerOnRow !== undefined && this.#recordStartLine < this.#headerOnRow) {
       return null
@@ -191,7 +215,7 @@ class CsvStateMachine {
     for (const ch of text) {
       if (ch === '\0') {
         throw new E_SPREADSHEET_MALFORMED(
-          `Row ${this.#recordStartLine} contains a NUL byte and does not appear to be valid UTF-8 CSV text.`,
+          `Row ${this.#recordStartLine} contains a NUL byte and does not appear to be valid ${this.#encodingLabel} CSV text.`,
           { rowNumber: this.#recordStartLine }
         )
       }
@@ -293,7 +317,9 @@ class CsvStateMachine {
     try {
       tail = this.#decoder.decode()
     } catch (error) {
-      throw new E_SPREADSHEET_MALFORMED('CSV input is not valid UTF-8.', { cause: error })
+      throw new E_SPREADSHEET_MALFORMED(`CSV input is not valid ${this.#encodingLabel}.`, {
+        cause: error,
+      })
     }
     if (tail.length > 0) {
       yield* this.#processText(tail)
@@ -328,7 +354,9 @@ class CsvStateMachine {
     try {
       text = this.#decoder.decode(chunk, { stream: true })
     } catch (error) {
-      throw new E_SPREADSHEET_MALFORMED('CSV input is not valid UTF-8.', { cause: error })
+      throw new E_SPREADSHEET_MALFORMED(`CSV input is not valid ${this.#encodingLabel}.`, {
+        cause: error,
+      })
     }
     if (text.length > 0) {
       yield* this.#processText(text)

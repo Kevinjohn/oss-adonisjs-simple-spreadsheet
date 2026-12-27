@@ -247,6 +247,7 @@ class SheetRecords {
   readonly #dateStyles: ReadonlyArray<DateKind | null>
   readonly #countFirstRowAsHeader: boolean
   readonly #headerOnRow: number | undefined
+  readonly #preserveEmptyRows: boolean
   #ready: RawTabularRecord[] = []
   #emittedCount = 0
   #expandedCharacters = 0
@@ -273,13 +274,15 @@ class SheetRecords {
     strings: readonly string[],
     dateStyles: ReadonlyArray<DateKind | null>,
     countFirstRowAsHeader: boolean,
-    headerOnRow?: number
+    headerOnRow?: number,
+    preserveEmptyRows = false
   ) {
     this.#workbook = workbook
     this.#strings = strings
     this.#dateStyles = dateStyles
     this.#countFirstRowAsHeader = countFirstRowAsHeader
     this.#headerOnRow = headerOnRow
+    this.#preserveEmptyRows = preserveEmptyRows
   }
 
   /** Returns the records completed since the last call. */
@@ -311,6 +314,13 @@ class SheetRecords {
       throw new E_SPREADSHEET_MALFORMED(`The row after row ${previous} has an invalid number.`, {
         rowNumber: previous + 1,
       })
+    }
+    if (this.#preserveEmptyRows && this.#rowNumber > previous + 1) {
+      const start =
+        this.#headerOnRow !== undefined ? Math.max(previous + 1, this.#headerOnRow) : previous + 1
+      for (let gapRow = start; gapRow < this.#rowNumber; gapRow += 1) {
+        this.#emitRecord(gapRow, [])
+      }
     }
     this.#cells = []
     this.#cachedValues = new Map()
@@ -427,23 +437,34 @@ class SheetRecords {
     }
   }
 
+  #emitRecord(
+    rowNumber: number,
+    cells: string[],
+    cachedValues?: Map<number, string>,
+    sharedFormulas?: Map<number, () => string>
+  ): void {
+    this.#emittedCount += 1
+    const dataRows = this.#countFirstRowAsHeader ? this.#emittedCount - 1 : this.#emittedCount
+    const { maxRows } = this.#workbook.limits
+    if (dataRows > maxRows) {
+      throw this.#tooLarge(`Spreadsheet exceeds the ${maxRows}-row limit.`, rowNumber)
+    }
+    this.#ready.push({
+      rowNumber,
+      cells,
+      ...(cachedValues && cachedValues.size > 0 && { cachedValues }),
+      ...(sharedFormulas && sharedFormulas.size > 0 && { sharedFormulas }),
+    })
+  }
+
   #closeRow(): void {
     // A formula showing nothing, such as one filled down past the data, does not make a row.
     const isBlank = this.#cells.every(
       (cell, index) => (this.#cachedValues.get(index) ?? cell).trim().length === 0
     )
-    if (isBlank) return
+    if (!this.#preserveEmptyRows && isBlank) return
     if (this.#headerOnRow !== undefined && this.#rowNumber < this.#headerOnRow) return
-    this.#emittedCount += 1
-    const dataRows = this.#countFirstRowAsHeader ? this.#emittedCount - 1 : this.#emittedCount
-    const { maxRows } = this.#workbook.limits
-    if (dataRows > maxRows) throw this.#tooLarge(`Spreadsheet exceeds the ${maxRows}-row limit.`)
-    this.#ready.push({
-      rowNumber: this.#rowNumber,
-      cells: this.#cells,
-      ...(this.#cachedValues.size > 0 && { cachedValues: this.#cachedValues }),
-      ...(this.#sharedText.size > 0 && { sharedFormulas: this.#sharedText }),
-    })
+    this.#emitRecord(this.#rowNumber, this.#cells, this.#cachedValues, this.#sharedText)
   }
 
   open(name: string, attributes: ReadonlyMap<string, string>, parent: string): void {
@@ -522,7 +543,8 @@ export async function* readWorksheet(
     strings,
     dateStyles,
     options.countFirstRowAsHeader ?? true,
-    headerOnRow
+    headerOnRow,
+    options.preserveEmptyRows ?? false
   )
   for await (const progress of parseXml(workbook.archive.read(sheet.path), records)) {
     yield* progress.take()

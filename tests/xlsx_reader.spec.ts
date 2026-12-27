@@ -1090,4 +1090,65 @@ test.group('xlsx hostile input', () => {
       E_SPREADSHEET_TOO_LARGE
     )
   })
+
+  test('preserveEmptyRows() emits empty rows and sparse row gaps in .xlsx while enforcing maxRows', async ({
+    assert,
+  }) => {
+    const sparse = buildWorkbook({
+      rows:
+        `<row r="1">${text('A1', 'name')}${text('B1', 'email')}</row>` +
+        `<row r="2">${text('A2', 'Ada')}${text('B2', 'ada@example.com')}</row>` +
+        `<row r="3"/>` +
+        `<row r="6">${text('A6', 'Grace')}${text('B6', 'grace@example.com')}</row>`,
+    })
+
+    // encoding is CSV-only and ignored on .xlsx (XML is always UTF-8).
+    const rows = await SimpleSpreadsheetReader.fromBuffer(sparse, { driver })
+      .encoding('windows-1252')
+      .preserveEmptyRows()
+      .mapValues((v, h) => (v === '' ? `-${h}-` : v))
+      .toArray()
+
+    assert.deepEqual(
+      rows.map((r) => [r.rowNumber, r.data.name, r.data.email]),
+      [
+        [2, 'Ada', 'ada@example.com'],
+        [3, '-name-', '-email-'],
+        [4, '-name-', '-email-'],
+        [5, '-name-', '-email-'],
+        [6, 'Grace', 'grace@example.com'],
+      ]
+    )
+
+    // Interaction with headerOnRow(): preamble gap rows before headerOnRow are not emitted.
+    const preambleSparse = buildWorkbook({
+      rows: `<row r="3">${text('A3', 'name')}</row>` + `<row r="5">${text('A5', 'Ada')}</row>`,
+    })
+    const preambleRows = await SimpleSpreadsheetReader.fromBuffer(preambleSparse, { driver })
+      .headerOnRow(3)
+      .preserveEmptyRows()
+      .toArray()
+    assert.deepEqual(
+      preambleRows.map((r) => [r.rowNumber, r.data.name]),
+      [
+        [4, ''],
+        [5, 'Ada'],
+      ]
+    )
+
+    // DoS protection: sparse jump to row 100,000 fails immediately at maxRows without allocating 100k rows.
+    const hugeGap = buildWorkbook({
+      rows:
+        `<row r="1">${text('A1', 'name')}</row>` +
+        `<row r="100000">${text('A100000', 'DoS')}</row>`,
+    })
+    await assert.rejects(
+      () =>
+        SimpleSpreadsheetReader.fromBuffer(hugeGap, { driver })
+          .preserveEmptyRows()
+          .limits({ maxRows: 10 })
+          .toArray(),
+      E_SPREADSHEET_TOO_LARGE
+    )
+  })
 })

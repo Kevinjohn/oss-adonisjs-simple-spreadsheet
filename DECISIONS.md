@@ -46,3 +46,12 @@
   `E_SPREADSHEET_HEADERS`, and combining `headerOnRow()` with `noHeaderRow()` is rejected.
 - **Lazy `.xlsx` starter templates.** `importer.buildXlsxTemplate()` and `buildXlsxTemplate()`
   load `./xlsx.js` dynamically on demand, keeping CSV-only applications free of `.xlsx` code.
+- **Opt-in CSV character encodings.** UTF-8 with `fatal: true` remains the default so silent
+  mojibake never slips through. Callers may opt into any Node.js `TextDecoder` encoding (such as
+  `'windows-1252'`, `'iso-8859-1'`, or `'utf-16le'`) on CSV readers and importers; NUL-byte checks
+  run on decoded characters after streaming BOM handling, and `encoding` is ignored for `.xlsx`
+  because OOXML parts are always UTF-8.
+- **Bounded `preserveEmptyRows()`.** Empty CSV lines and empty or sparse gap rows in `.xlsx`
+  worksheets count toward `limits.maxRows` as each row is emitted, so large sparse jumps (such as
+  `<row r="1048576">`) fail immediately with `E_SPREADSHEET_TOO_LARGE` instead of allocating
+  unbounded empty records.

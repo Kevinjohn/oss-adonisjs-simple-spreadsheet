@@ -12,7 +12,9 @@ pnpm add https://github.com/Kevinjohn/oss-adonisjs-simple-spreadsheet/releases/d
 import { SimpleSpreadsheetReader } from '@kevinjohn/adonisjs-simple-spreadsheet'
 
 const reader = SimpleSpreadsheetReader.fromFile('/tmp/import.csv')
+  .encoding('utf-8')
   .headerOnRow(1)
+  .preserveEmptyRows()
   .normalizeHeaders()
   .formatHeadersUsing((header) => header.trim())
   .trimValues()
@@ -23,6 +25,11 @@ for await (const batch of reader.chunks(100)) {
   console.log(batch.length, batch[0].rowNumber, batch[0].data)
 }
 ```
+
+UTF-8 with fatal decoding is the default. Call `.encoding('windows-1252')`, `.encoding('iso-8859-1')`,
+or `.encoding('utf-16le')` when reading legacy CSV exports (ignored for `.xlsx`, whose XML is always
+UTF-8). Call `.preserveEmptyRows()` to keep blank lines in CSV files and empty or skipped rows in
+`.xlsx` sheets; preserved empty rows map every header to `''` and count toward `limits.maxRows`.
 
 Use `getOriginalHeaders()` to inspect the file's headers even when `useHeaders()` is configured.
 On writers, call `noHeaderRow()` (or pass `{ noHeaderRow: true }` to `toReadable()` /

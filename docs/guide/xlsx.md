@@ -67,7 +67,7 @@ for await (const row of reader.fromSheetName('Clients').headerOnRow(2).rows()) {
 ```
 
 The first worksheet is read by default. `fromSheet(2)` selects by position, starting at 1; an importer
-takes the same choice as `sheet: 2` or `sheet: 'Clients'`, and ignores it for CSV files. Hidden worksheets count, chart sheets do not.
+takes the same choice as `sheet: 2` or `sheet: 'Clients'`, and ignores it for CSV files. Hidden worksheets count, chart sheets do not. Call `preserveEmptyRows()` to emit empty `<row>` elements and skipped row gaps instead of dropping them (every emitted empty row counts toward `limits.maxRows`).
 
 Every value arrives as a string, as it does from CSV. A number whose date format depends on a condition,
 such as `[>=100]yyyy;0`, stays a number.

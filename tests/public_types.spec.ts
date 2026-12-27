@@ -23,7 +23,12 @@ test.group('public types', () => {
     expectTypeOf<FormulaHandling>().toEqualTypeOf<SubpathFormulaHandling>()
     expectTypeOf<MappedHeaders<'name'>>().toEqualTypeOf<SubpathMappedHeaders<'name'>>()
     expectTypeOf<XlsxTemplateFile>().toEqualTypeOf<SubpathXlsxTemplateFile>()
-    const reader = SimpleSpreadsheetReader.fromString('a\n1\n')
+    const reader = SimpleSpreadsheetReader.fromString('a\n1\n', {
+      encoding: 'utf-8',
+      preserveEmptyRows: true,
+    })
+      .encoding('utf-8')
+      .preserveEmptyRows()
       .headerOnRow(1)
       .formatHeadersUsing((header) => header.toLowerCase())
     expectTypeOf(reader.toArray).returns.toEqualTypeOf<Promise<CsvRowRecord[]>>()
@@ -38,6 +43,7 @@ test.group('public types', () => {
 
     const importer = defineImporter({
       headerOnRow: 1,
+      encoding: 'utf-8',
       columns: { name: { required: true } },
     })
     expectTypeOf(importer).toMatchTypeOf<
