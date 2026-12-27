@@ -17,6 +17,8 @@
 - Header and writer error messages that apply to every format no longer say "CSV". Error codes are unchanged.
 - `SimpleSpreadsheetWriter.close()` waits for a write that is still draining. That write's promise previously never settled.
 - `addRow()` on a closed writer always throws `E_SPREADSHEET_WRITER_STATE`, even when the row would also fail the formula check.
+- Move the guides and generated API reference to Astro Starlight. The documentation build checks
+  local links, assets and heading anchors in the downloadable site.
 
 ## 0.1.1 - 2026-12-26
 
