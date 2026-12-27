@@ -6,7 +6,7 @@
 
 - Importers accept `.xlsx` workbooks as well as CSV, recognised by content. The `formats` option restricts them, for example `formats: ['csv']`.
 - Read and write `.xlsx` workbooks with `xlsxDriver()` from the new `./xlsx` entry point, passed as `driver` to `SimpleSpreadsheetReader` or `SimpleSpreadsheetWriter`. It has no runtime dependencies, and applications that only handle CSV do not load it. See the [`.xlsx` guide](docs/guide/xlsx.md).
-- A formula that was filled down is returned in full for every cell, with its references moved, wherever a formula's text is returned: under `'escape'`, or under `'allow'` when the file has no stored result.
+- A formula that was filled down is returned in full for every cell, with its references moved, wherever a formula's text is returned: under `'escape'`, or under `'allow'` when the file has no stored result. `rawRecords()` offers it through `sharedFormulas`.
 - Choose a sheet with `fromSheet()`, `fromSheetName()` or the importer's `sheet` option, and list them with `getSheetNames()`. Write several with `sheetName` and `addNewSheet()`.
 - `SpreadsheetLimits` accepts `maxUncompressedBytes`, `maxCompressionRatio`, `maxEntries` and `maxSharedStrings`, which apply to `.xlsx` only.
 - `./types` exports `TabularFormatDriver`, the contract behind the built-in CSV format and `xlsxDriver()`.

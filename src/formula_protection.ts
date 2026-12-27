@@ -86,7 +86,9 @@ export function readCell(
 ): string {
   const cached = handling === 'allow' ? record.cachedValues?.get(index) : undefined
   if (cached !== undefined) return cached
-  return applyFormulaHandling(record.cells[index] ?? '', handling, {
+  // The full text can be long and is not needed to refuse it.
+  const formula = handling === 'reject' ? undefined : record.sharedFormulas?.get(index)?.()
+  return applyFormulaHandling(formula ?? record.cells[index] ?? '', handling, {
     rowNumber: record.rowNumber,
     column,
   })

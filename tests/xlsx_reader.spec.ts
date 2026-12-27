@@ -1,6 +1,8 @@
 import { createReadStream } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
+import { setFlagsFromString } from 'node:v8'
+import { runInNewContext } from 'node:vm'
 import { test } from '@japa/runner'
 import { InvalidArgumentsException } from '@adonisjs/core/exceptions'
 import {
@@ -14,7 +16,7 @@ import {
 } from '../index.ts'
 import { resolveSpreadsheetLimits } from '../src/csv_parser.ts'
 import { xlsxDriver } from '../src/xlsx.ts'
-import { moveFormula } from '../src/xlsx/cell_references.ts'
+import { type SharedFormula, columnName, moveFormula } from '../src/xlsx/cell_references.ts'
 import { readXml } from '../src/xlsx/xml.ts'
 import { ZipArchive } from '../src/xlsx/zip_reader.ts'
 import {
@@ -418,6 +420,30 @@ test.group('xlsx reader', () => {
     ])
   })
 
+  test('takes a filled formula from the cell that starts its group', async ({ assert }) => {
+    const shared = (reference: string, attributes: string, formula = '') =>
+      `<row><c r="${reference}"><f t="shared" ${attributes}>${formula}</f></c></row>`
+    const rows = [
+      shared('A1', 'ref="A1:A3" si="0"', 'B1+1'),
+      shared('A2', 'si="0"', 'Z2+10'),
+      shared('A3', 'si="0"'),
+      // An ordinary cell beside the first one does not end the group.
+      shared('A4', 'ref="A4:A5" si="1"', 'C4').replace('</row>', '<c r="B4"><v>1</v></c></row>'),
+      shared('A5', 'si="1"'),
+      shared('A6', 'si="0"'),
+      // A new group reuses the number, first with a formula and then without one.
+      shared('A7', 'ref="A7:A8" si="0"', 'D7'),
+      shared('A8', 'si="0"'),
+      shared('A9', 'ref="A9:A10" si="0"'),
+      shared('A10', 'si="0"'),
+    ].join('')
+    const result = await read(buildWorkbook({ rows })).toArray()
+    assert.deepEqual(
+      result.map(({ data }) => data['0']),
+      ['=B1+1', '=Z2+10', '=B3+1', '=C4', '=C5', '=B6+1', '=D7', '=D8', '=', '=']
+    )
+  })
+
   test('moves only the relative references of a filled formula', ({ assert }) => {
     const cases: Array<[string, string]> = [
       // Moved one column right and two rows down.
@@ -439,25 +465,75 @@ test.group('xlsx reader', () => {
         'Rate_A1+A1.x+étéA1+ABCD1+XFE1+A1048577+1E5+2.5',
       ],
       ['IF(A1=#N/A,TRUE,#REF!)', 'IF(B3=#N/A,TRUE,#REF!)'],
-      ['XFD1+A1048576+XFD:XFD+A1', '#REF!+#REF!+#REF!+B3'],
+      ['XFD1+A1048576+XFD:XFD+A1', '#REF!+#REF!+#REF!:#REF!+B3'],
+      ['SUM(YTD:YTG)+SUM(JAN:YTD)', 'SUM(YTD:YTG)+SUM(JAN:YTD)'],
+      ['[1]Q1:Q4!A1+Q1・東京!A1+Q1・東京', '[1]Q1:Q4!B3+Q1・東京!B3+Q1・東京'],
+      ['a1+SUM(a:$b)', 'B3+SUM(B:$b)'],
     ]
     for (const [formula, expected] of cases) {
       assert.equal(
-        moveFormula(formula, { column: 3, row: 5 }, { column: 4, row: 7 }),
+        moveFormula({ text: formula, position: { column: 3, row: 5 } }, { column: 4, row: 7 }),
         expected,
         formula
       )
     }
-    assert.equal(moveFormula('B3+A1', { column: 1, row: 3 }, { column: 0, row: 1 }), 'A1+#REF!')
+    assert.equal(
+      moveFormula({ text: 'B3+A1', position: { column: 1, row: 3 } }, { column: 0, row: 1 }),
+      'A1+#REF!'
+    )
   })
 
   test('reads a damaged filled formula in one pass', ({ assert }) => {
     for (const piece of ['[', "'[", '["', 'A', 'A$', 'A1:', '[[a]', "T['"]) {
       const formula = piece.repeat(200_000 / piece.length)
       const start = performance.now()
-      moveFormula(formula, { column: 0, row: 1 }, { column: 0, row: 2 })
+      moveFormula({ text: formula, position: { column: 0, row: 1 } }, { column: 0, row: 2 })
       assert.isBelow(performance.now() - start, 2000, piece)
     }
+  })
+
+  test('builds filled formulas only when their text is returned', async ({ assert }) => {
+    // 60 KB of workbook that can ask for 20 million characters.
+    const pieces = Array.from({ length: 70_000 }, (_, at) => `${columnName((at * 7919) % 676)}1,`)
+    const bytes = buildWorkbook({
+      rows: `<row>${text('A1', 'name')}</row><row><c><f t="shared" si="0">${pieces.join('').slice(0, 220_000)}</f><v>1</v></c></row>${'<row><c><f t="shared" si="0"/><v>1</v></c></row>'.repeat(99)}`,
+    })
+    const preview = (formulaHandling: 'reject' | 'allow' | 'escape') =>
+      defineImporter({ formulaHandling, columns: { name: {} } }).preview(bytes, undefined)
+
+    const rejected = await preview('reject')
+    assert.deepEqual(rejected.counts, { create: 0, skip: 0, error: 100 })
+    assert.equal(rejected.rows[1].label, '=')
+    const allowed = await preview('allow')
+    assert.deepEqual(allowed.counts, { create: 100, skip: 0, error: 0 })
+    const error = await catchError(() => preview('escape'))
+    assert.instanceOf(error, E_SPREADSHEET_TOO_LARGE)
+    // The row whose text passed the limit, not the last one read from the file.
+    assert.equal(error.rowNumber, 79)
+  })
+
+  test('keeps no more than the text of the formulas it builds', ({ assert }) => {
+    setFlagsFromString('--expose-gc')
+    const collectGarbage: () => void = runInNewContext('gc')
+    const formula = { text: 'X1,'.repeat(70_000), position: { column: 0, row: 1 } }
+    collectGarbage()
+    const before = process.memoryUsage().heapUsed
+    const built = Array.from({ length: 30 }, (_, at) =>
+      moveFormula(formula, { column: 0, row: at + 2 })
+    )
+    collectGarbage()
+    // About 7 MB of text, which took over 150 MB when it was kept in pieces.
+    assert.isBelow(process.memoryUsage().heapUsed - before, 40_000_000)
+    assert.lengthOf(built, 30)
+  })
+
+  test('splits a filled formula once for all its cells', ({ assert }) => {
+    const formula: SharedFormula = { text: 'A1+B$1', position: { column: 2, row: 1 } }
+    assert.equal(moveFormula(formula, { column: 2, row: 2 }), 'A2+B$1')
+    const { references } = formula
+    assert.exists(references)
+    assert.equal(moveFormula(formula, { column: 3, row: 3 }), 'B3+C$1')
+    assert.strictEqual(formula.references, references)
   })
 
   test('delivers the rows before a fault to a caller that stops there', async ({ assert }) => {
@@ -738,13 +814,18 @@ test.group('xlsx resource limits', () => {
 
   test('limits text multiplied by filling one formula down', async ({ assert }) => {
     const rows = (count: number) =>
-      `<row><c><f t="shared" si="0">"${'x'.repeat(4998)}"</f></c>${'<c><f t="shared" si="0"/></c>'.repeat(count - 1)}</row>`
-    const limits = { maxUncompressedBytes: 40_000 }
-    const error = await catchError(() => cellsOf({ rows: rows(8) }, limits))
+      `<row><c><f t="shared" si="0">"${'x'.repeat(4998)}"</f><v>1</v></c>${'<c><f t="shared" si="0"/><v>1</v></c>'.repeat(count - 1)}</row>`
+    const readAll = (count: number, formulaHandling: 'allow' | 'escape') =>
+      read(buildWorkbook({ rows: rows(count) }), { maxUncompressedBytes: 40_000 })
+        .formulaHandling(formulaHandling)
+        .toArray()
+    const error = await catchError(() => readAll(8, 'escape'))
     assert.instanceOf(error, E_SPREADSHEET_TOO_LARGE)
     assert.match(error.message, /Cell text exceeds/)
-    const [cells] = await cellsOf({ rows: rows(7) }, limits)
-    assert.lengthOf(cells, 7)
+    assert.equal(error.rowNumber, 1)
+    assert.lengthOf(await readAll(7, 'escape'), 1)
+    // Stored results do not need the formula's text, however many cells share it.
+    assert.lengthOf(await readAll(60, 'allow'), 1)
   })
 
   test('validates the archive limits', async ({ assert }) => {

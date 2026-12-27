@@ -17,8 +17,8 @@ import type {
   TabularReadOptions,
 } from '../types.ts'
 import {
-  type CellPosition,
   MAX_SHEET_ROWS,
+  type SharedFormula,
   moveFormula,
   parseCellReference,
 } from './cell_references.ts'
@@ -246,11 +246,12 @@ class SheetRecords {
   #emittedCount = 0
   #expandedCharacters = 0
   /** Formulas that later cells can refer to, by the index the file gives them. */
-  #sharedFormulas = new Map<string, { text: string; position: CellPosition }>()
+  #sharedFormulas = new Map<string, SharedFormula>()
 
   #rowNumber = 0
   #cells: string[] = []
   #cachedValues = new Map<number, string>()
+  #sharedText = new Map<number, () => string>()
 
   #column = -1
   #type = 'n'
@@ -258,6 +259,7 @@ class SheetRecords {
   #value: string | null = null
   #formula: string | null = null
   #sharedIndex: string | undefined
+  #startsGroup = false
   #capturing: 'value' | 'text' | 'formula' | null = null
   #piece = ''
 
@@ -286,9 +288,9 @@ class SheetRecords {
     })
   }
 
-  #tooLarge(message: string): Error {
-    debug('rejecting row %d: %s', this.#rowNumber, message)
-    return new E_SPREADSHEET_TOO_LARGE(message, { rowNumber: this.#rowNumber })
+  #tooLarge(message: string, rowNumber = this.#rowNumber): Error {
+    debug('rejecting row %d: %s', rowNumber, message)
+    return new E_SPREADSHEET_TOO_LARGE(message, { rowNumber })
   }
 
   #openRow(reference: string | undefined): void {
@@ -305,6 +307,7 @@ class SheetRecords {
     }
     this.#cells = []
     this.#cachedValues = new Map()
+    this.#sharedText = new Map()
     this.#column = -1
   }
 
@@ -362,14 +365,34 @@ class SheetRecords {
     }
   }
 
-  /** Fills in a formula that was filled down: only the first cell of the group holds its text. */
-  #resolveSharedFormula(index: string): void {
+  /**
+   * Remembers a formula that was filled down, which only the first cell of its group holds. The
+   * cells below build theirs when it is read: most readers want the stored result, and a small file
+   * can ask for a lot of text.
+   */
+  #shareFormula(index: string): void {
     const position = { column: this.#column, row: this.#rowNumber }
     const shared = this.#sharedFormulas.get(index)
-    if (this.#formula) {
-      this.#sharedFormulas.set(index, { text: this.#formula, position })
-    } else if (shared) {
-      this.#formula = moveFormula(shared.text, shared.position, position)
+    if (this.#startsGroup || !shared?.text) {
+      this.#sharedFormulas.set(index, { text: this.#formula ?? '', position })
+    } else if (this.#formula === '') {
+      this.#sharedText.set(this.#column, () => {
+        const formula = `=${moveFormula(shared, position)}`
+        this.#countText(formula.length, position.row)
+        return formula
+      })
+    }
+  }
+
+  /** Counts text returned from the sheet, because every cell can repeat one long text. */
+  #countText(length: number, rowNumber: number): void {
+    const { maxUncompressedBytes } = this.#workbook.limits
+    this.#expandedCharacters += length
+    if (this.#expandedCharacters > maxUncompressedBytes) {
+      throw this.#tooLarge(
+        `Cell text exceeds the ${maxUncompressedBytes}-character limit.`,
+        rowNumber
+      )
     }
   }
 
@@ -379,19 +402,15 @@ class SheetRecords {
       this.#value = null
     }
     const value = this.#value === null ? '' : this.#readValue(this.#value)
-    if (this.#sharedIndex !== undefined) this.#resolveSharedFormula(this.#sharedIndex)
+    if (this.#sharedIndex !== undefined) this.#shareFormula(this.#sharedIndex)
     const cell = this.#formula === null ? value : `=${this.#formula}`
     if (cell === '') return
 
-    const { maxColumns, maxUncompressedBytes } = this.#workbook.limits
+    const { maxColumns } = this.#workbook.limits
     if (this.#column >= maxColumns) {
       throw this.#tooLarge(`Row ${this.#rowNumber} exceeds the ${maxColumns}-column limit.`)
     }
-    // Every cell can repeat one long shared string or formula, so count the text cells expand to.
-    this.#expandedCharacters += cell.length + (this.#formula === null ? 0 : value.length)
-    if (this.#expandedCharacters > maxUncompressedBytes) {
-      throw this.#tooLarge(`Cell text exceeds the ${maxUncompressedBytes}-character limit.`)
-    }
+    this.#countText(cell.length + (this.#formula === null ? 0 : value.length), this.#rowNumber)
     if (cell.includes('\0') || value.includes('\0')) throw this.#malformed('contains a NUL byte')
 
     while (this.#cells.length < this.#column) this.#cells.push('')
@@ -415,6 +434,7 @@ class SheetRecords {
       rowNumber: this.#rowNumber,
       cells: this.#cells,
       ...(this.#cachedValues.size > 0 && { cachedValues: this.#cachedValues }),
+      ...(this.#sharedText.size > 0 && { sharedFormulas: this.#sharedText }),
     })
   }
 
@@ -428,6 +448,7 @@ class SheetRecords {
       this.#capturing = 'formula'
       this.#formula = ''
       if (attributes.get('t') === 'shared') this.#sharedIndex = attributes.get('si')
+      this.#startsGroup = attributes.has('ref')
     } else if (name === 'v' && parent === 'c') {
       this.#capturing = 'value'
       this.#value = ''

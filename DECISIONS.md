@@ -16,7 +16,8 @@
   refuse it sooner.
 - **Formula cells keep both sides.** A driver returns the formula text as the cell and its stored result
   beside it. `'reject'` and `'escape'` act on the formula, as they do for CSV; `'allow'` returns the
-  stored result. Nothing is ever evaluated.
+  stored result. Nothing is ever evaluated. A filled-down formula's text is only built when it is
+  returned, because a small file can ask for a very large amount of it.
 - **Dates are text.** Date cells become ISO-8601 strings, because Excel dates have no time zone. Elapsed
   times (`[h]:mm`) and serials that are not real dates, such as Excel's 29 February 1900, stay numbers.
 - **Pull-driven HTTP download streaming.** AdonisJS 7 `response.stream(readable)` begins consuming
