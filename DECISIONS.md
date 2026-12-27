@@ -61,6 +61,9 @@
   Excel's `1900-01-01..9999-12-31` range for `.xlsx`) throw `InvalidArgumentsException`.
   `xl/styles.xml` is emitted lazily only when dates or styles are used, includes Excel's required
   `none` and `gray125` base fills, deduplicates identical formats, and caps distinct `<cellXfs>`
-  entries at `1,024` (`E_SPREADSHEET_TOO_LARGE`) to prevent unbounded style memory growth. Style
-  and sheet-layout options are rejected with `InvalidArgumentsException` on CSV writers, matching
-  `sheetName`.
+  entries at `1,024` (`E_SPREADSHEET_TOO_LARGE`) to prevent unbounded style memory growth. Every
+  `writeRow()` call validates all cells and preflights style capacity before mutating the stylesheet
+  so a rejected row leaves `xl/styles.xml` unchanged. Style and sheet-layout options are rejected
+  with `InvalidArgumentsException` on CSV writers, matching `sheetName`, and combining
+  `noHeaderRow` with `headerStyle` or `setHeaderStyle()` is rejected. `addNewSheet()` does not
+  inherit the previous sheet's `headerStyle`.

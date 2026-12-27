@@ -616,12 +616,82 @@ test.group('xlsx writer', () => {
     )
     assert.throws(() => toMemory({ freezeHeaderRow: 'yes' as never }), InvalidArgumentsException)
 
-    // setHeaderStyle() lifecycle guards.
+    // setHeaderStyle() and noHeaderRow() lifecycle guards.
     const started = toMemory()
     await started.addHeader(['a'])
     assert.throws(() => started.setHeaderStyle({ bold: true }), E_SPREADSHEET_WRITER_STATE)
     await started.close()
     assert.throws(() => started.setHeaderStyle({ bold: true }), E_SPREADSHEET_WRITER_STATE)
+
+    assert.throws(
+      () => toMemory().noHeaderRow().setHeaderStyle({ bold: true }),
+      E_SPREADSHEET_WRITER_STATE
+    )
+    assert.throws(
+      () => toMemory().setHeaderStyle({ bold: true }).noHeaderRow(),
+      E_SPREADSHEET_WRITER_STATE
+    )
+    assert.throws(
+      () => toMemory({ headerStyle: { bold: true } }).noHeaderRow(),
+      E_SPREADSHEET_WRITER_STATE
+    )
+    const noHeaderSheet = toMemory().noHeaderRow()
+    await assert.rejects(
+      () => noHeaderSheet.addNewSheet('Next', { headerStyle: { bold: true } }),
+      E_SPREADSHEET_WRITER_STATE
+    )
+    await noHeaderSheet.close()
+    assert.throws(
+      () =>
+        SimpleSpreadsheetWriter.toReadable([], {
+          driver,
+          noHeaderRow: true,
+          headerStyle: { bold: true },
+        }),
+      InvalidArgumentsException
+    )
+
+    // addNewSheet() resets headerStyle instead of inheriting the previous sheet's headerStyle.
+    const resetSheetStyle = toMemory({ headerStyle: { bold: true } })
+    await resetSheetStyle.addHeader(['a'])
+    await resetSheetStyle.addNewSheet('PlainSheet')
+    await resetSheetStyle.addHeader(['b'])
+    await resetSheetStyle.close()
+    const resetSheet2 = await part(resetSheetStyle.toBuffer(), 'xl/worksheets/sheet2.xml')
+    assert.include(resetSheet2, '<c r="A1" t="inlineStr">')
+    assert.notInclude(resetSheet2, 's="1"')
+
+    // Mixed Date + text row atomicity: hitting the style cap or a cell error leaves xl/styles.xml unchanged.
+    const mixedCap = toMemory()
+    for (let i = 0; i < 1_022; i += 1) {
+      const hex = i.toString(16).padStart(6, '0')
+      await mixedCap.addRow([i], { style: { fontColor: hex } })
+    }
+    // 1,023 styles registered (1 default + 1,022); this mixed row needs 2 new styles (base + date), exceeding 1,024.
+    await assert.rejects(
+      () =>
+        mixedCap.addRow(['text', new Date('2024-02-29T00:00:00Z')], {
+          style: { fontColor: 'FFFFFF', backgroundColor: 'ABCDEF' },
+        }),
+      E_SPREADSHEET_TOO_LARGE
+    )
+    await mixedCap.close()
+    const mixedCapStyles = await part(mixedCap.toBuffer(), 'xl/styles.xml')
+    assert.include(mixedCapStyles, '<cellXfs count="1023">')
+    assert.notInclude(mixedCapStyles, 'FFABCDEF')
+
+    const failedMidRow = toMemory()
+    await assert.rejects(
+      () =>
+        failedMidRow.addRow([new Date('2024-02-29T00:00:00Z'), 'bad\0cell'], {
+          style: { bold: true, backgroundColor: '#123456' },
+        }),
+      InvalidArgumentsException
+    )
+    await failedMidRow.addRow(['clean'])
+    await failedMidRow.close()
+    const failedMidRowArchive = new ZipArchive(failedMidRow.toBuffer(), resolveSpreadsheetLimits())
+    assert.isFalse(failedMidRowArchive.has('xl/styles.xml'))
 
     // Custom sheet driver without supportsStyling rejects layout options on addNewSheet().
     const unstyledSheetDriver = {

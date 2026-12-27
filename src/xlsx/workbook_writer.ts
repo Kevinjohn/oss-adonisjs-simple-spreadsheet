@@ -149,30 +149,35 @@ export class XlsxEncoder implements TabularEncoder {
     this.#output.push(this.#zip.endEntry(`${this.#xml}</sheetData></worksheet>`))
   }
 
-  #encodeCell(
+  #prepareCell(
     value: CsvCellInput,
     index: number,
     row: number,
-    context: TabularRowContext,
-    baseStyleIndex: number
-  ): string {
+    context: TabularRowContext
+  ):
+    | { kind: 'date'; reference: string; serial: number; dateFmt: string }
+    | { kind: 'empty'; reference: string }
+    | { kind: 'number'; reference: string; value: number }
+    | { kind: 'boolean'; reference: string; value: boolean }
+    | { kind: 'text'; reference: string; text: string } {
     const reference = `${columnName(index)}${row}`
     if (value instanceof Date) {
       const { serial, hasTime } = toExcelDateSerial(value)
-      const dateFmt = hasTime ? 'yyyy-mm-dd hh:mm:ss' : 'yyyy-mm-dd'
-      const styleIndex = this.#styles.register(context.style, dateFmt)
-      return `<c r="${reference}" s="${styleIndex}"><v>${serial}</v></c>`
+      return {
+        kind: 'date',
+        reference,
+        serial,
+        dateFmt: hasTime ? 'yyyy-mm-dd hh:mm:ss' : 'yyyy-mm-dd',
+      }
     }
-
-    const styleAttr = baseStyleIndex > 0 ? ` s="${baseStyleIndex}"` : ''
     if (value === null || value === undefined || value === '') {
-      return baseStyleIndex > 0 ? `<c r="${reference}"${styleAttr}/>` : ''
+      return { kind: 'empty', reference }
     }
     if (typeof value === 'number' && Number.isFinite(value)) {
-      return `<c r="${reference}"${styleAttr}><v>${value}</v></c>`
+      return { kind: 'number', reference, value }
     }
     if (typeof value === 'boolean') {
-      return `<c r="${reference}" t="b"${styleAttr}><v>${Number(value)}</v></c>`
+      return { kind: 'boolean', reference, value }
     }
 
     const text = applyFormulaHandling(String(value), this.#formulaHandling, {
@@ -188,7 +193,7 @@ export class XlsxEncoder implements TabularEncoder {
         { rowNumber: context.rowNumber }
       )
     }
-    return `<c r="${reference}" t="inlineStr"${styleAttr}><is><t xml:space="preserve">${escapeCellText(text)}</t></is></c>`
+    return { kind: 'text', reference, text }
   }
 
   writeRow(cells: readonly CsvCellInput[], context: TabularRowContext): Buffer {
@@ -202,13 +207,41 @@ export class XlsxEncoder implements TabularEncoder {
     if (context.style !== undefined) {
       normalizeCellStyle(context.style)
     }
+
+    // Phase 1: validate every cell and preflight style capacity before mutating the stylesheet or XML.
+    const prepared = cells.map((cell, index) => this.#prepareCell(cell, index, row, context))
+    const hasNonDate = prepared.some((cell) => cell.kind !== 'date')
+    const neededStyles: Array<{ style?: SpreadsheetCellStyle; defaultDateNumFmt?: string }> = []
+    if (context.style !== undefined && hasNonDate) {
+      neededStyles.push({ style: context.style })
+    }
+    for (const cell of prepared) {
+      if (cell.kind === 'date') {
+        neededStyles.push({ style: context.style, defaultDateNumFmt: cell.dateFmt })
+      }
+    }
+    this.#styles.assertCanRegister(neededStyles)
+
+    // Phase 2: register verified styles and serialise XML.
     const baseStyleIndex =
-      context.style !== undefined && cells.some((cell) => !(cell instanceof Date))
-        ? this.#styles.register(context.style)
-        : 0
-    const encoded = cells.map((cell, index) =>
-      this.#encodeCell(cell, index, row, context, baseStyleIndex)
-    )
+      context.style !== undefined && hasNonDate ? this.#styles.register(context.style) : 0
+    const baseStyleAttr = baseStyleIndex > 0 ? ` s="${baseStyleIndex}"` : ''
+    const encoded = prepared.map((cell) => {
+      if (cell.kind === 'date') {
+        const styleIndex = this.#styles.register(context.style, cell.dateFmt)
+        return `<c r="${cell.reference}" s="${styleIndex}"><v>${cell.serial}</v></c>`
+      }
+      if (cell.kind === 'empty') {
+        return baseStyleIndex > 0 ? `<c r="${cell.reference}"${baseStyleAttr}/>` : ''
+      }
+      if (cell.kind === 'number') {
+        return `<c r="${cell.reference}"${baseStyleAttr}><v>${cell.value}</v></c>`
+      }
+      if (cell.kind === 'boolean') {
+        return `<c r="${cell.reference}" t="b"${baseStyleAttr}><v>${Number(cell.value)}</v></c>`
+      }
+      return `<c r="${cell.reference}" t="inlineStr"${baseStyleAttr}><is><t xml:space="preserve">${escapeCellText(cell.text)}</t></is></c>`
+    })
     this.#rowCount = row
     this.#xml += `<row r="${row}">${encoded.join('')}</row>`
     if (this.#xml.length >= FLUSH_LENGTH) {
