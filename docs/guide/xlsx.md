@@ -155,10 +155,15 @@ await writer.close()
 ```
 
 Plain unstyled workbooks without `Date` cells omit `xl/styles.xml`. When dates or styles are used,
-unique `<cellXfs>` entries are deduplicated and bounded at `1,024` distinct styles per workbook.
-Style and sheet-layout options (`columnWidths`, `freezeHeaderRow`, `headerStyle`,
-`setHeaderStyle()`, and per-row `style`) are `.xlsx`-only and throw `InvalidArgumentsException` on
-CSV writers.
+unique `<cellXfs>` entries are deduplicated and bounded at `1,024` distinct styles per workbook, and
+a failed `addRow()` leaves the stylesheet unchanged. Style and sheet-layout options
+(`columnWidths`, `freezeHeaderRow`, `headerStyle`, `setHeaderStyle()`, and per-row `style`) are
+`.xlsx`-only and throw `InvalidArgumentsException` on CSV writers.
+
+`addNewSheet()` starts the new sheet without inheriting the previous sheet's `headerStyle`; pass
+`headerStyle` in `addNewSheet(name, options)` or call `setHeaderStyle()` before writing rows to the
+new sheet. Combining `noHeaderRow()` with `headerStyle` or `setHeaderStyle()` throws
+`E_SPREADSHEET_WRITER_STATE` (or `InvalidArgumentsException` on `toReadable()` / `streamDownload()`).
 
 Characters Excel forbids in a sheet name become `_`, and names are cut to 31 characters. A workbook is
 only complete after `close()`, so `toBuffer()` throws before it. Use `toBuffer()` for workbook bytes.

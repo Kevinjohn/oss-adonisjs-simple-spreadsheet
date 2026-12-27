@@ -36,8 +36,9 @@ Use `getOriginalHeaders()` to inspect the file's headers even when `useHeaders()
 cell values (formatting `Date` values as UTC ISO-8601 in CSV, or native date serials in `.xlsx`,
 and rejecting invalid `Date` instances with `InvalidArgumentsException`).
 On writers, call `noHeaderRow()` (or pass `{ noHeaderRow: true }` to `toReadable()` /
-`streamDownload()`) to omit header lines while keeping keyed column order, and use `await using`
-with `SimpleSpreadsheetWriter` to finalise files automatically via `Symbol.asyncDispose`.
+`streamDownload()`) to omit header lines while keeping keyed column order (`noHeaderRow` cannot be
+combined with `addHeader()`, `headerStyle`, or `setHeaderStyle()`), and use `await using` with
+`SimpleSpreadsheetWriter` to finalise files automatically via `Symbol.asyncDispose`.
 
 ## Pull-driven HTTP downloads
 

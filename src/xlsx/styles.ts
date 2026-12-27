@@ -219,11 +219,14 @@ export class StyleTable {
     return id
   }
 
-  /**
-   * Resolves a deduplicated `<cellXfs>` index for `style` (optionally composed with a date number
-   * format). Returns `0` for the default unstyled format.
-   */
-  register(style?: SpreadsheetCellStyle, defaultDateNumFmt?: string): number {
+  #prepare(
+    style?: SpreadsheetCellStyle,
+    defaultDateNumFmt?: string
+  ): {
+    key: string
+    effectiveNumFmt?: string
+    normalized: NormalizedStyle
+  } | null {
     const normalized: NormalizedStyle = style
       ? normalizeCellStyle(style)
       : { bold: false, italic: false, wrapText: false }
@@ -237,10 +240,9 @@ export class StyleTable {
       !normalized.wrapText &&
       !normalized.align
     ) {
-      return 0
+      return null
     }
 
-    const hasAlignment = normalized.align !== undefined || normalized.wrapText
     const key = [
       effectiveNumFmt ?? '',
       normalized.bold ? '1' : '0',
@@ -250,6 +252,36 @@ export class StyleTable {
       normalized.align ?? '',
       normalized.wrapText ? '1' : '0',
     ].join('|')
+    return { key, effectiveNumFmt, normalized }
+  }
+
+  /**
+   * Verifies that registering every style in `specs` stays within `MAX_CELL_STYLES` without
+   * mutating the stylesheet. Used to keep multi-cell row writes atomic on error.
+   */
+  assertCanRegister(
+    specs: ReadonlyArray<{ style?: SpreadsheetCellStyle; defaultDateNumFmt?: string }>
+  ): void {
+    const pendingKeys = new Set<string>()
+    for (const spec of specs) {
+      const prepared = this.#prepare(spec.style, spec.defaultDateNumFmt)
+      if (!prepared || this.#xfIndex.has(prepared.key)) continue
+      pendingKeys.add(prepared.key)
+      if (this.#xfs.length + pendingKeys.size > MAX_CELL_STYLES) {
+        throw new E_SPREADSHEET_TOO_LARGE(`Workbook exceeds the ${MAX_CELL_STYLES}-style limit.`)
+      }
+    }
+  }
+
+  /**
+   * Resolves a deduplicated `<cellXfs>` index for `style` (optionally composed with a date number
+   * format). Returns `0` for the default unstyled format.
+   */
+  register(style?: SpreadsheetCellStyle, defaultDateNumFmt?: string): number {
+    const prepared = this.#prepare(style, defaultDateNumFmt)
+    if (!prepared) return 0
+
+    const { key, effectiveNumFmt, normalized } = prepared
     const existing = this.#xfIndex.get(key)
     if (existing !== undefined) return existing
 
@@ -257,6 +289,7 @@ export class StyleTable {
       throw new E_SPREADSHEET_TOO_LARGE(`Workbook exceeds the ${MAX_CELL_STYLES}-style limit.`)
     }
 
+    const hasAlignment = normalized.align !== undefined || normalized.wrapText
     const numFmtId = effectiveNumFmt ? this.#registerNumFmt(effectiveNumFmt) : 0
     const fontId = this.#registerFont(normalized.bold, normalized.italic, normalized.fontColor)
     const fillId = this.#registerFill(normalized.backgroundColor)

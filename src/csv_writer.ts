@@ -272,6 +272,9 @@ export class SimpleSpreadsheetWriter {
       | AsyncIterable<readonly CsvCellInput[] | Record<string, CsvCellInput>>,
     options: CsvStreamOptions = {}
   ): Readable {
+    if (options.noHeaderRow && options.headerStyle !== undefined) {
+      throw new InvalidArgumentsException('Cannot combine noHeaderRow with headerStyle.')
+    }
     // Eagerly validate options so invalid delimiter / lineEnding / formulaHandling throws synchronously.
     const stream: Readable = Readable.from(
       generateChunks(
@@ -437,7 +440,8 @@ export class SimpleSpreadsheetWriter {
   /**
    * Sets the declarative style applied to the current sheet's header row (`.xlsx` only).
    * Throws `InvalidArgumentsException` on formats without styling support (such as CSV) and
-   * `E_SPREADSHEET_WRITER_STATE` after any header or data row has been written or after `close()`.
+   * `E_SPREADSHEET_WRITER_STATE` when `noHeaderRow()` is enabled, after any header or data row has
+   * been written, or after `close()`.
    *
    * @example
    * ```ts
@@ -455,6 +459,11 @@ export class SimpleSpreadsheetWriter {
         'Cannot call setHeaderStyle() on a closed SimpleSpreadsheetWriter.'
       )
     }
+    if (this.#noHeaderRow) {
+      throw new E_SPREADSHEET_WRITER_STATE(
+        'Cannot call setHeaderStyle() when noHeaderRow() is enabled.'
+      )
+    }
     if (this.#writing || this.#headers !== null || this.#sheetLines > 0) {
       throw new E_SPREADSHEET_WRITER_STATE(
         'Cannot call setHeaderStyle() after a header or data row has already been written.'
@@ -467,8 +476,8 @@ export class SimpleSpreadsheetWriter {
 
   /**
    * Suppresses emitting header rows while keeping inferred column ordering for keyed records on
-   * each sheet. Must be called before any header or data row is written; preserved across
-   * `addNewSheet()`.
+   * each sheet. Must be called before any header or data row is written and cannot be combined
+   * with `headerStyle` or `setHeaderStyle()`; preserved across `addNewSheet()`.
    *
    * @example
    * ```ts
@@ -481,6 +490,9 @@ export class SimpleSpreadsheetWriter {
       throw new E_SPREADSHEET_WRITER_STATE(
         'Cannot call noHeaderRow() on a closed SimpleSpreadsheetWriter.'
       )
+    }
+    if (this.#headerStyle !== undefined) {
+      throw new E_SPREADSHEET_WRITER_STATE('Cannot call noHeaderRow() when headerStyle is set.')
     }
     if (this.#writing || this.#headers !== null || this.#sheetLines > 0 || this.#rowCount > 0) {
       throw new E_SPREADSHEET_WRITER_STATE(
@@ -579,8 +591,8 @@ export class SimpleSpreadsheetWriter {
 
   /**
    * Ends the current sheet and starts another, for formats that have sheets. The new sheet starts
-   * without a header row and may specify its own `columnWidths`, `freezeHeaderRow`, and
-   * `headerStyle`; `getNumberOfRows()` keeps counting across sheets.
+   * without a header row or inherited `headerStyle` and may specify its own `columnWidths`,
+   * `freezeHeaderRow`, and `headerStyle`; `getNumberOfRows()` keeps counting across sheets.
    *
    * @example
    * ```ts
@@ -601,6 +613,11 @@ export class SimpleSpreadsheetWriter {
     ) {
       throw new InvalidArgumentsException(
         'Invalid style or sheet layout option: this format does not support columnWidths, freezeHeaderRow, or headerStyle.'
+      )
+    }
+    if (this.#noHeaderRow && options?.headerStyle !== undefined) {
+      throw new E_SPREADSHEET_WRITER_STATE(
+        'Cannot set headerStyle on addNewSheet() when noHeaderRow() is enabled.'
       )
     }
     await this.#emit(() => {
