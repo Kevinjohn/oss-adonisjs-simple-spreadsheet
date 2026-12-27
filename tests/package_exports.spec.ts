@@ -34,6 +34,7 @@ test.group('package exports', () => {
       'SpreadsheetWriterStateException',
       'applyFormulaHandling',
       'buildCsvTemplate',
+      'buildXlsxTemplate',
       'defineImporter',
       'errors',
       'escapeFormulaCell',
@@ -52,6 +53,7 @@ test.group('package exports', () => {
     assert.deepEqual(Object.keys(mod).sort(), [
       'CsvImporter',
       'buildCsvTemplate',
+      'buildXlsxTemplate',
       'defineImporter',
       'mapHeaders',
       'normalizeHeader',

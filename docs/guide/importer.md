@@ -42,3 +42,9 @@ The other format then fails with `E_SPREADSHEET_MALFORMED` and a message that sa
 Anything that is not a workbook is read as CSV, so an image or a PDF fails with an ordinary CSV or header
 error; use `extnames` on the upload to refuse those first. The [`.xlsx` guide](xlsx.md) covers uploads,
 sheets, dates and formulas.
+
+## Preamble rows and starter templates
+
+Set `headerOnRow` (1-based physical row number) when uploaded reports contain title or metadata lines
+above the column headers. Generate downloadable starter files directly from the schema with
+`importer.buildTemplate()` (CSV) or `await importer.buildXlsxTemplate()` (`.xlsx`).

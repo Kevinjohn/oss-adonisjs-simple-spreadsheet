@@ -284,4 +284,97 @@ test.group('SimpleSpreadsheetWriter & streaming downloads', () => {
       InvalidArgumentsException
     )
   })
+
+  test('supports noHeaderRow() on writer, toReadable() and streamDownload()', async ({
+    assert,
+    fs,
+  }) => {
+    const memory = SimpleSpreadsheetWriter.toMemory({ bom: false, lineEnding: '\n' }).noHeaderRow()
+    await memory.addRow({ name: 'Ada', email: 'ada@example.com' })
+    await memory.addRow({ email: 'grace@example.com', name: 'Grace', extra: 'ignored' })
+    await memory.addRow(['Linus', 'linus@example.com'])
+    await memory.close()
+    assert.equal(
+      memory.toString(),
+      'Ada,ada@example.com\nGrace,grace@example.com\nLinus,linus@example.com\n'
+    )
+    assert.equal(memory.getNumberOfRows(), 3)
+
+    // Invalid state transitions for noHeaderRow() and addHeader().
+    await assert.rejects(() => memory.addHeader(['a']), E_SPREADSHEET_WRITER_STATE)
+    assert.throws(() => memory.noHeaderRow(), E_SPREADSHEET_WRITER_STATE)
+
+    const started = SimpleSpreadsheetWriter.toMemory({ bom: false })
+    await started.addRow(['a'])
+    assert.throws(() => started.noHeaderRow(), E_SPREADSHEET_WRITER_STATE)
+
+    const withNoHeader = SimpleSpreadsheetWriter.toMemory({ bom: false }).noHeaderRow()
+    await assert.rejects(() => withNoHeader.addHeader(['a']), E_SPREADSHEET_WRITER_STATE)
+
+    // A failed first keyed row under noHeaderRow() leaves writer state intact.
+    const strict = SimpleSpreadsheetWriter.toMemory({
+      bom: false,
+      lineEnding: '\n',
+      formulaHandling: 'reject',
+    }).noHeaderRow()
+    await assert.rejects(() => strict.addRow({ name: '=EVIL' }), E_SPREADSHEET_FORMULA)
+    await strict.addRow({ email: 'ada@example.com', name: 'Ada' })
+    await strict.close()
+    assert.equal(strict.toString(), 'ada@example.com,Ada\n')
+
+    // toFile + await using (Symbol.asyncDispose).
+    await fs.mkdir('.')
+    const filePath = join(fs.basePath, 'no-header.csv')
+    {
+      await using fileWriter = SimpleSpreadsheetWriter.toFile(filePath, {
+        bom: false,
+        lineEnding: '\n',
+      }).noHeaderRow()
+      await fileWriter.addRow({ name: 'Ada', role: 'Admin' })
+    }
+    assert.equal(await readFile(filePath, 'utf8'), 'Ada,Admin\n')
+
+    // toReadable with noHeaderRow + explicit headers (column order only) and inferred order.
+    const withExplicitOrder = SimpleSpreadsheetWriter.toReadable(
+      [{ email: 'ada@example.com', name: 'Ada' }],
+      { bom: false, lineEnding: '\n', headers: ['name', 'email'], noHeaderRow: true }
+    )
+    let explicitOutput = ''
+    for await (const chunk of withExplicitOrder) explicitOutput += String(chunk)
+    assert.equal(explicitOutput, 'Ada,ada@example.com\n')
+
+    const withInferredOrder = SimpleSpreadsheetWriter.toReadable(
+      [
+        { name: 'Ada', email: 'ada@example.com' },
+        { email: 'grace@example.com', name: 'Grace' },
+      ],
+      { bom: false, lineEnding: '\n', noHeaderRow: true }
+    )
+    let inferredOutput = ''
+    for await (const chunk of withInferredOrder) inferredOutput += String(chunk)
+    assert.equal(inferredOutput, 'Ada,ada@example.com\nGrace,grace@example.com\n')
+
+    // streamDownload with noHeaderRow.
+    const downloaded: string[] = []
+    let capturedStream: NodeJS.ReadableStream | undefined
+    SimpleSpreadsheetWriter.streamDownload(
+      {
+        header() {},
+        stream(s) {
+          capturedStream = s
+        },
+      },
+      'raw.csv',
+      [{ name: 'Ada' }],
+      { bom: false, lineEnding: '\n', noHeaderRow: true }
+    )
+    for await (const chunk of capturedStream!) downloaded.push(String(chunk))
+    assert.equal(downloaded.join(''), 'Ada\n')
+
+    // nameCurrentSheet() throws InvalidArgumentsException on CSV writers.
+    assert.throws(
+      () => SimpleSpreadsheetWriter.toMemory().nameCurrentSheet('Sheet1'),
+      InvalidArgumentsException
+    )
+  })
 })

@@ -69,6 +69,7 @@ async function* generateChunks(
     | AsyncIterable<readonly CsvCellInput[] | Record<string, CsvCellInput>>,
   encoder: TabularEncoder,
   explicitHeaders: readonly string[] | undefined,
+  noHeaderRow: boolean,
   isCancelled: () => boolean
 ): AsyncGenerator<string | Uint8Array> {
   let headers: string[] | null = explicitHeaders ? [...explicitHeaders] : null
@@ -81,7 +82,7 @@ async function* generateChunks(
     if (chunk.length > 0) yield chunk
   }
 
-  if (headers) yield* encode(headers)
+  if (headers && !noHeaderRow) yield* encode(headers)
 
   for await (const row of rows) {
     // Rows an encoder holds back yield nothing, so a consumer that has gone would go unnoticed.
@@ -94,7 +95,7 @@ async function* generateChunks(
     const record = row as Record<string, CsvCellInput>
     if (!headers) {
       headers = Object.keys(record)
-      yield* encode(headers)
+      if (!noHeaderRow) yield* encode(headers)
     }
     yield* encode(headers.map((key) => (Object.hasOwn(record, key) ? record[key] : undefined)))
   }
@@ -123,6 +124,7 @@ export class SimpleSpreadsheetWriter {
   #chunks: Array<string | Uint8Array>
   #encoder: TabularEncoder
   #headers: string[] | null = null
+  #noHeaderRow = false
   #sheetLines = 0
   #rowCount = 0
   #closed = false
@@ -242,7 +244,13 @@ export class SimpleSpreadsheetWriter {
   ): Readable {
     // Eagerly validate options so invalid delimiter / lineEnding / formulaHandling throws synchronously.
     const stream: Readable = Readable.from(
-      generateChunks(rows, createEncoder(options), options.headers, () => stream.destroyed)
+      generateChunks(
+        rows,
+        createEncoder(options),
+        options.headers,
+        options.noHeaderRow ?? false,
+        () => stream.destroyed
+      )
     )
     return stream
   }
@@ -379,6 +387,32 @@ export class SimpleSpreadsheetWriter {
   }
 
   /**
+   * Suppresses emitting header rows while keeping inferred column ordering for keyed records on
+   * each sheet. Must be called before any header or data row is written; preserved across
+   * `addNewSheet()`.
+   *
+   * @example
+   * ```ts
+   * const writer = SimpleSpreadsheetWriter.toMemory().noHeaderRow()
+   * await writer.addRow({ name: 'Ada', email: 'ada@example.com' })
+   * ```
+   */
+  noHeaderRow(): this {
+    if (this.#closed) {
+      throw new E_SPREADSHEET_WRITER_STATE(
+        'Cannot call noHeaderRow() on a closed SimpleSpreadsheetWriter.'
+      )
+    }
+    if (this.#writing || this.#headers !== null || this.#sheetLines > 0 || this.#rowCount > 0) {
+      throw new E_SPREADSHEET_WRITER_STATE(
+        'Cannot call noHeaderRow() after a header or data row has already been written.'
+      )
+    }
+    this.#noHeaderRow = true
+    return this
+  }
+
+  /**
    * Explicitly writes a header row before any data rows.
    *
    * @example
@@ -387,6 +421,9 @@ export class SimpleSpreadsheetWriter {
    * ```
    */
   async addHeader(headers: readonly string[]): Promise<this> {
+    if (this.#noHeaderRow) {
+      throw new E_SPREADSHEET_WRITER_STATE('Cannot call addHeader() when noHeaderRow() is enabled.')
+    }
     this.#assertNothingWritten()
     await this.#emit(() => this.#encodeHeader(headers))
     return this
@@ -394,7 +431,8 @@ export class SimpleSpreadsheetWriter {
 
   /**
    * Appends one row (either a positional cell array or a keyed record). When a keyed record is
-   * written first without calling `addHeader()`, its keys become the header row automatically.
+   * written first without calling `addHeader()`, its keys become the header row automatically
+   * (or lock column order without emitting a header line when `noHeaderRow()` is enabled).
    *
    * @example
    * ```ts
@@ -415,6 +453,17 @@ export class SimpleSpreadsheetWriter {
       )
     if (this.#headers) {
       await this.#emit(encodeRecord)
+    } else if (this.#noHeaderRow) {
+      await this.#emit(() => {
+        const keys = Object.keys(record)
+        const chunk = this.#encoder.writeRow(
+          keys.map((key) => (Object.hasOwn(record, key) ? record[key] : undefined)),
+          { rowNumber: this.#sheetLines + 1, columns: keys }
+        )
+        this.#headers = keys
+        this.#sheetLines += 1
+        return chunk
+      })
     } else {
       this.#assertNothingWritten()
       await this.#emit(() => this.#encodeHeader(Object.keys(record)), encodeRecord)
@@ -466,6 +515,33 @@ export class SimpleSpreadsheetWriter {
   }
 
   /**
+   * Renames the currently active sheet, for formats that have sheets. Throws
+   * `InvalidArgumentsException` on CSV writers and `E_SPREADSHEET_WRITER_STATE` after `close()`.
+   *
+   * @example
+   * ```ts
+   * writer.nameCurrentSheet('Clients')
+   * ```
+   */
+  nameCurrentSheet(name: string): this {
+    if (!this.#encoder.renameCurrentSheet) {
+      throw new InvalidArgumentsException('Cannot name a sheet: this format has no sheets.')
+    }
+    if (this.#closed) {
+      throw new E_SPREADSHEET_WRITER_STATE(
+        'Cannot call nameCurrentSheet() on a closed SimpleSpreadsheetWriter.'
+      )
+    }
+    if (this.#writing) {
+      throw new E_SPREADSHEET_WRITER_STATE(
+        'Concurrent writes on SimpleSpreadsheetWriter are not allowed; await each call before the next.'
+      )
+    }
+    this.#encoder.renameCurrentSheet(name)
+    return this
+  }
+
+  /**
    * Number of data rows written so far (excluding header rows).
    *
    * @example
@@ -491,6 +567,20 @@ export class SimpleSpreadsheetWriter {
     this.#closed = true
     this.#closePromise = this.#finishSink()
     return this.#closePromise
+  }
+
+  /**
+   * Finalises the writer automatically at the end of an `await using` block by delegating to
+   * `close()`.
+   *
+   * @example
+   * ```ts
+   * await using writer = SimpleSpreadsheetWriter.toFile('/tmp/clients.csv')
+   * await writer.addRow({ name: 'Ada' })
+   * ```
+   */
+  async [Symbol.asyncDispose](): Promise<void> {
+    return this.close()
   }
 
   async #finishSink(): Promise<void> {

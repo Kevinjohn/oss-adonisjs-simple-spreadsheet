@@ -994,4 +994,100 @@ test.group('xlsx hostile input', () => {
       /NUL byte/
     )
   })
+
+  test('supports headerOnRow, hasSheet, formatHeadersUsing, getOriginalHeaders and chunks on .xlsx', async ({
+    assert,
+  }) => {
+    const multiSheet = buildZip([
+      {
+        name: 'xl/workbook.xml',
+        content:
+          '<workbook><sheets>' +
+          '<sheet name="Report" sheetId="1" r:id="rId1"/>' +
+          '<sheet name="Archive" sheetId="2" r:id="rId2"/>' +
+          '</sheets></workbook>',
+      },
+      {
+        name: 'xl/_rels/workbook.xml.rels',
+        content:
+          '<Relationships>' +
+          '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>' +
+          '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>' +
+          '</Relationships>',
+      },
+      {
+        name: 'xl/worksheets/sheet1.xml',
+        content:
+          '<worksheet><sheetData>' +
+          `<row r="1">${text('A1', 'Quarterly Report')}</row>` +
+          `<row r="3">${text('A3', 'Full Name')}${text('B3', 'Email')}</row>` +
+          `<row r="4">${text('A4', 'Ada')}${text('B4', 'ada@example.com')}</row>` +
+          `<row r="5">${text('A5', 'Grace')}${text('B5', 'grace@example.com')}</row>` +
+          `<row r="6">${text('A6', 'Linus')}${text('B6', 'linus@example.com')}</row>` +
+          '</sheetData></worksheet>',
+      },
+      {
+        name: 'xl/worksheets/sheet2.xml',
+        content: `<worksheet><sheetData><row r="1">${text('A1', 'id')}</row></sheetData></worksheet>`,
+      },
+    ])
+
+    const reader = SimpleSpreadsheetReader.fromBuffer(multiSheet, { driver })
+    assert.isTrue(await reader.hasSheet('Report'))
+    assert.isTrue(await reader.hasSheet('Archive'))
+    assert.isFalse(await reader.hasSheet('Missing'))
+    assert.isFalse(await reader.hasSheet(''))
+
+    const configured = SimpleSpreadsheetReader.fromBuffer(multiSheet, { driver })
+      .fromSheetName('Report')
+      .headerOnRow(3)
+      .normalizeHeaders()
+      .formatHeadersUsing((header) => `x_${header}`)
+      .limits({ maxRows: 3 })
+
+    assert.deepEqual(await configured.getHeaders(), ['x_full_name', 'x_email'])
+    assert.deepEqual(
+      await SimpleSpreadsheetReader.fromBuffer(multiSheet, { driver })
+        .headerOnRow(3)
+        .useHeaders(['a', 'b'])
+        .getOriginalHeaders(),
+      ['Full Name', 'Email']
+    )
+
+    const batches = []
+    for await (const batch of configured.chunks(2)) {
+      batches.push(batch.map((r) => [r.rowNumber, r.data.x_full_name]))
+    }
+    assert.deepEqual(batches, [
+      [
+        [4, 'Ada'],
+        [5, 'Grace'],
+      ],
+      [[6, 'Linus']],
+    ])
+
+    // Blank/missing headerOnRow throws E_SPREADSHEET_HEADERS.
+    await assert.rejects(
+      () => SimpleSpreadsheetReader.fromBuffer(multiSheet, { driver }).headerOnRow(2).toArray(),
+      E_SPREADSHEET_HEADERS
+    )
+    // Exceeding maxRows after headerOnRow throws E_SPREADSHEET_TOO_LARGE.
+    await assert.rejects(
+      () =>
+        SimpleSpreadsheetReader.fromBuffer(multiSheet, { driver })
+          .headerOnRow(3)
+          .limits({ maxRows: 2 })
+          .toArray(),
+      E_SPREADSHEET_TOO_LARGE
+    )
+    // Exceeding preamble cap throws E_SPREADSHEET_TOO_LARGE.
+    await assert.rejects(
+      () =>
+        SimpleSpreadsheetReader.fromBuffer(multiSheet, { driver })
+          .headerOnRow(1_002)
+          .limits({ maxRows: 5 })
+          .toArray(),
+      E_SPREADSHEET_TOO_LARGE
+    )
+  })
 })

@@ -38,3 +38,11 @@
 - **Single-pass vs replayable sources.** `fromFile()`, `fromMultipartFile()`, `fromString()` and
   `fromBuffer()` open fresh streams per iteration so `getHeaders()` followed by `rows()` works
   reliably. `fromStream()` wraps a caller-owned single-pass `AsyncIterable`.
+- **1-based physical `headerOnRow` with bounded preambles.** `headerOnRow(n)` matches
+  `row.rowNumber` and `fromSheet(1)`. Records before row `n` are discarded as preamble without
+  counting against `limits.maxRows`, while still enforcing `maxBytes`, `maxColumns`,
+  `maxUncompressedBytes` and a preamble cap of `Math.max(limits.maxRows, 1_000)` skipped rows so
+  oversized preambles cannot bypass resource bounds. Missing or blank row `n` fails with
+  `E_SPREADSHEET_HEADERS`, and combining `headerOnRow()` with `noHeaderRow()` is rejected.
+- **Lazy `.xlsx` starter templates.** `importer.buildXlsxTemplate()` and `buildXlsxTemplate()`
+  load `./xlsx.js` dynamically on demand, keeping CSV-only applications free of `.xlsx` code.

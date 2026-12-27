@@ -1,6 +1,11 @@
 import { InvalidArgumentsException } from '@adonisjs/core/exceptions'
 import { csvDriver, formatCsvRow } from './csv_driver.ts'
-import { assertValidDelimiter, resolveSpreadsheetLimits } from './csv_parser.ts'
+import {
+  assertValidDelimiter,
+  assertValidHeaderOnRow,
+  resolveSpreadsheetLimits,
+} from './csv_parser.ts'
+import { SimpleSpreadsheetWriter } from './csv_writer.ts'
 import {
   E_SPREADSHEET_FORMULA,
   E_SPREADSHEET_HEADERS,
@@ -25,6 +30,7 @@ import type {
   ImporterPreviewRow,
   MappedHeaders,
   RawTabularRecord,
+  XlsxTemplateFile,
 } from './types.ts'
 
 function buildAliasIndex<TColumns extends Record<string, ColumnDefinition>>(
@@ -178,6 +184,45 @@ export function buildCsvTemplate<TColumns extends Record<string, ColumnDefinitio
   }
 }
 
+/**
+ * Generates a formula-safe `.xlsx` starter template directly from a column schema. Lazily loads
+ * the `./xlsx` driver so CSV-only applications never load `.xlsx` code.
+ *
+ * @example
+ * ```ts
+ * import { buildXlsxTemplate } from '@kevinjohn/adonisjs-simple-spreadsheet'
+ *
+ * const template = await buildXlsxTemplate({
+ *   name: { required: true, example: 'Acme Corp' },
+ *   email: { example: 'ops@acme.example' },
+ * })
+ * ```
+ */
+export async function buildXlsxTemplate<TColumns extends Record<string, ColumnDefinition>>(
+  schema: TColumns,
+  options: { filename?: string; sheetName?: string } = {}
+): Promise<XlsxTemplateFile> {
+  buildAliasIndex(schema)
+  // Loaded on demand, so applications that only handle CSV never load .xlsx code.
+  const { xlsxDriver } = await import('./xlsx.js')
+  const keys = Object.keys(schema)
+  const examples = keys.map((key) => schema[key]?.example ?? '')
+  const writer = SimpleSpreadsheetWriter.toMemory({
+    driver: xlsxDriver(),
+    sheetName: options.sheetName ?? 'Sheet1',
+    formulaHandling: 'escape',
+  })
+  await writer.addHeader(keys)
+  if (examples.some((example) => example.length > 0)) {
+    await writer.addRow(examples)
+  }
+  await writer.close()
+  return {
+    filename: options.filename ?? 'import-template.xlsx',
+    content: writer.toBuffer(),
+  }
+}
+
 function isVineValidationError(error: unknown): error is { code: string; messages: unknown[] } {
   return (
     typeof error === 'object' &&
@@ -245,6 +290,9 @@ export class CsvImporter<
     if (definition.delimiter !== undefined) {
       assertValidDelimiter(definition.delimiter)
     }
+    if (definition.headerOnRow !== undefined) {
+      assertValidHeaderOnRow(definition.headerOnRow)
+    }
     if (definition.driver && definition.formats) {
       throw new InvalidArgumentsException(
         'Invalid importer definition: provide either driver or formats, not both.'
@@ -269,9 +317,10 @@ export class CsvImporter<
   }
 
   async #evaluate(source: CsvSourceInput, context: TContext) {
-    const { driver, sheet, delimiter, limits } = this.#definition
+    const { driver, sheet, headerOnRow, delimiter, limits } = this.#definition
     const options = {
       sheet,
+      headerOnRow,
       delimiter,
       limits: resolveSpreadsheetLimits(limits),
       countFirstRowAsHeader: true,
@@ -288,6 +337,7 @@ export class CsvImporter<
     isCsv: boolean
   ) {
     type ColumnKey = Extract<keyof TColumns, string>
+    const headerOnRow = this.#definition.headerOnRow
     let mapped: MappedHeaders<ColumnKey> | null = null
     let headerCount = 0
     const previewRows: ImporterPreviewRow[] = []
@@ -298,6 +348,14 @@ export class CsvImporter<
 
     for await (const record of stream) {
       if (!mapped) {
+        if (headerOnRow !== undefined) {
+          if (record.rowNumber < headerOnRow) continue
+          if (record.rowNumber !== headerOnRow) {
+            throw new E_SPREADSHEET_HEADERS(
+              `Expected header row on row ${headerOnRow}, but row ${headerOnRow} is missing or blank.`
+            )
+          }
+        }
         // A formula used as a header maps by its stored result only where formulas are allowed.
         const headers =
           this.#formulaHandling === 'allow'
@@ -415,7 +473,11 @@ export class CsvImporter<
     }
 
     if (!mapped) {
-      throw new E_SPREADSHEET_HEADERS('The spreadsheet is empty or missing a header row.')
+      throw new E_SPREADSHEET_HEADERS(
+        headerOnRow !== undefined
+          ? `Expected header row on row ${headerOnRow}, but the spreadsheet ended before row ${headerOnRow}.`
+          : 'The spreadsheet is empty or missing a header row.'
+      )
     }
 
     return {
@@ -491,6 +553,33 @@ export class CsvImporter<
     return buildCsvTemplate(this.#definition.columns, {
       filename: options?.filename,
       delimiter: this.#definition.delimiter,
+    })
+  }
+
+  /**
+   * Generates a formula-safe starter `.xlsx` template from this importer's column schema. Lazily
+   * loads the `./xlsx` driver so CSV-only applications never load `.xlsx` code. Throws when the
+   * importer does not accept `.xlsx`, because it could not read the template back.
+   *
+   * @example
+   * ```ts
+   * const template = await importer.buildXlsxTemplate({ filename: 'clients-template.xlsx' })
+   * ```
+   */
+  async buildXlsxTemplate(options?: {
+    filename?: string
+    sheetName?: string
+  }): Promise<XlsxTemplateFile> {
+    if (this.#definition.driver || !this.#formats.includes('xlsx')) {
+      throw new InvalidArgumentsException(
+        'Cannot build an .xlsx template for an importer that does not accept .xlsx.'
+      )
+    }
+    return buildXlsxTemplate(this.#definition.columns, {
+      filename: options?.filename,
+      sheetName:
+        options?.sheetName ??
+        (typeof this.#definition.sheet === 'string' ? this.#definition.sheet : undefined),
     })
   }
 }

@@ -8,6 +8,8 @@ import { InvalidArgumentsException } from '@adonisjs/core/exceptions'
 import {
   E_SPREADSHEET_HEADERS,
   E_SPREADSHEET_MALFORMED,
+  SimpleSpreadsheetReader,
+  buildXlsxTemplate,
   defineImporter,
   type CsvSourceInput,
   type ImporterFormat,
@@ -106,6 +108,123 @@ test.group('importer formats', () => {
       () => defineImporter({ columns, formats: ['xlsx'] }).buildTemplate(),
       InvalidArgumentsException
     )
+  })
+
+  test('builds an .xlsx template, escapes formula examples and round-trips into preview()', async ({
+    assert,
+  }) => {
+    const schema = {
+      name: { required: true, example: '=Acme Corp' },
+      email: { example: 'ops@acme.example' },
+    }
+    const both = defineImporter({ columns: schema })
+    const template = await both.buildXlsxTemplate()
+    assert.equal(template.filename, 'import-template.xlsx')
+    assert.instanceOf(template.content, Buffer)
+
+    // Formula example was escaped so preview() accepts the template cleanly.
+    const preview = await both.preview(template.content, undefined)
+    assert.equal(preview.counts.create, 1)
+    assert.equal(preview.counts.error, 0)
+
+    // Works for xlsx-only importers and honours custom sheet/filename.
+    const xlsxOnly = defineImporter({
+      formats: ['xlsx'],
+      sheet: 'Clients',
+      columns: { name: { required: true } },
+    })
+    const sheetTemplate = await xlsxOnly.buildXlsxTemplate({ filename: 'clients.xlsx' })
+    assert.equal(sheetTemplate.filename, 'clients.xlsx')
+    const reader = SimpleSpreadsheetReader.fromBuffer(sheetTemplate.content, {
+      driver: xlsxDriver(),
+    })
+    assert.deepEqual(await reader.getSheetNames(), ['Clients'])
+    const xlsxOnlyPreview = await xlsxOnly.preview(sheetTemplate.content, undefined)
+    assert.equal(xlsxOnlyPreview.totalRows, 0)
+
+    // Standalone buildXlsxTemplate helper works too.
+    const standalone = await buildXlsxTemplate(schema, {
+      filename: 'custom.xlsx',
+      sheetName: 'Template',
+    })
+    assert.equal(standalone.filename, 'custom.xlsx')
+    assert.deepEqual(
+      await SimpleSpreadsheetReader.fromBuffer(standalone.content, {
+        driver: xlsxDriver(),
+      }).getSheetNames(),
+      ['Template']
+    )
+
+    // Refuses csv-only and custom-driver importers.
+    await assert.rejects(
+      () => defineImporter({ columns, formats: ['csv'] }).buildXlsxTemplate(),
+      InvalidArgumentsException
+    )
+    await assert.rejects(
+      () => defineImporter({ columns, driver: xlsxDriver() }).buildXlsxTemplate(),
+      InvalidArgumentsException
+    )
+  })
+
+  test('supports headerOnRow in defineImporter() for both CSV and .xlsx', async ({ assert }) => {
+    const importer = defineImporter({
+      headerOnRow: 3,
+      columns: { name: { required: true } },
+    })
+    const csvWithPreamble = 'Report Title\n\nname\nAda\nGrace\n'
+    const xlsxWithPreamble = buildWorkbook({
+      rows:
+        `<row r="1">${text('A1', 'Report Title')}</row>` +
+        `<row r="3">${text('A3', 'name')}</row>` +
+        `<row r="4">${text('A4', 'Ada')}</row>` +
+        `<row r="5">${text('A5', 'Grace')}</row>`,
+    })
+
+    for (const source of [csvWithPreamble, xlsxWithPreamble]) {
+      const preview = await importer.preview(source, undefined)
+      assert.equal(preview.counts.create, 2)
+      assert.deepEqual(
+        preview.rows.map((r) => [r.rowNumber, r.label]),
+        [
+          [4, 'Ada'],
+          [5, 'Grace'],
+        ]
+      )
+      const committed: string[] = []
+      const applied = await importer.apply(source, undefined, async (rows) => {
+        committed.push(...rows.map((r) => r.name))
+      })
+      assert.equal(applied.created, 2)
+      assert.deepEqual(committed, ['Ada', 'Grace'])
+    }
+
+    // Missing/blank headerOnRow throws E_SPREADSHEET_HEADERS.
+    await assert.rejects(
+      () => importer.preview('Title\nOnly two lines\n', undefined),
+      E_SPREADSHEET_HEADERS
+    )
+    await assert.rejects(
+      () => importer.preview('Title\nSubtitle\n\nname\nAda\n', undefined),
+      E_SPREADSHEET_HEADERS
+    )
+    assert.throws(() => defineImporter({ columns, headerOnRow: 0 }), InvalidArgumentsException)
+
+    // Custom driver that does not pre-filter preamble rows still works with headerOnRow.
+    const customDriver = {
+      extension: '.custom',
+      contentType: 'text/plain',
+      async *read() {
+        yield { rowNumber: 1, cells: ['banner'] }
+        yield { rowNumber: 2, cells: ['name'] }
+        yield { rowNumber: 3, cells: ['Ada'] }
+      },
+      createEncoder() {
+        throw new Error('unused')
+      },
+    }
+    const customImporter = defineImporter({ columns, driver: customDriver, headerOnRow: 2 })
+    const customPreview = await customImporter.preview('', undefined)
+    assert.equal(customPreview.counts.create, 1)
   })
 
   test('refuses an invalid formats option', ({ assert }) => {

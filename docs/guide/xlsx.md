@@ -45,8 +45,10 @@ const xlsxOnly = defineImporter({ formats: ['xlsx'], columns: { name: { required
 The other format then fails with `E_SPREADSHEET_MALFORMED`. Set `extnames` on the upload to match: `['csv']`,
 or `['xlsx', 'zip']`.
 
-`buildTemplate()` writes CSV, so it throws on an importer that does not accept CSV. Build an `.xlsx`
-template with a writer instead.
+`buildTemplate()` writes CSV and throws on an importer that does not accept CSV. Use
+`await importer.buildXlsxTemplate()` (or standalone `buildXlsxTemplate()`) to generate a
+formula-safe `.xlsx` starter template; it loads the `.xlsx` driver lazily and throws when the
+importer does not accept `.xlsx`.
 
 ## Read rows
 
@@ -57,8 +59,9 @@ import { xlsxDriver } from '@kevinjohn/adonisjs-simple-spreadsheet/xlsx'
 const reader = SimpleSpreadsheetReader.fromFile('/path/to/clients.xlsx', { driver: xlsxDriver() })
 
 await reader.getSheetNames() // ['Clients', 'Archive']
+await reader.hasSheet('Clients') // true
 
-for await (const row of reader.fromSheetName('Clients').rows()) {
+for await (const row of reader.fromSheetName('Clients').headerOnRow(2).rows()) {
   console.log(row.rowNumber, row.data)
 }
 ```
@@ -131,6 +134,7 @@ const writer = SimpleSpreadsheetWriter.toFile('/tmp/report.xlsx', {
   driver: xlsxDriver(),
   sheetName: 'Clients',
 })
+writer.nameCurrentSheet('Active Clients')
 await writer.addRows(clients)
 await writer.addNewSheet('Contacts')
 await writer.addRows(contacts)

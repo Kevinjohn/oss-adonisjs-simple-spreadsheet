@@ -1,6 +1,10 @@
 import { posix } from 'node:path'
 import { InvalidArgumentsException } from '@adonisjs/core/exceptions'
-import { resolveSpreadsheetLimits } from '../csv_parser.ts'
+import {
+  assertPreambleWithinLimits,
+  assertValidHeaderOnRow,
+  resolveSpreadsheetLimits,
+} from '../csv_parser.ts'
 import { debug } from '../debug.ts'
 import { E_SPREADSHEET_MALFORMED, E_SPREADSHEET_TOO_LARGE } from '../errors.ts'
 import {
@@ -242,6 +246,7 @@ class SheetRecords {
   readonly #strings: readonly string[]
   readonly #dateStyles: ReadonlyArray<DateKind | null>
   readonly #countFirstRowAsHeader: boolean
+  readonly #headerOnRow: number | undefined
   #ready: RawTabularRecord[] = []
   #emittedCount = 0
   #expandedCharacters = 0
@@ -267,12 +272,14 @@ class SheetRecords {
     workbook: Workbook,
     strings: readonly string[],
     dateStyles: ReadonlyArray<DateKind | null>,
-    countFirstRowAsHeader: boolean
+    countFirstRowAsHeader: boolean,
+    headerOnRow?: number
   ) {
     this.#workbook = workbook
     this.#strings = strings
     this.#dateStyles = dateStyles
     this.#countFirstRowAsHeader = countFirstRowAsHeader
+    this.#headerOnRow = headerOnRow
   }
 
   /** Returns the records completed since the last call. */
@@ -426,6 +433,7 @@ class SheetRecords {
       (cell, index) => (this.#cachedValues.get(index) ?? cell).trim().length === 0
     )
     if (isBlank) return
+    if (this.#headerOnRow !== undefined && this.#rowNumber < this.#headerOnRow) return
     this.#emittedCount += 1
     const dataRows = this.#countFirstRowAsHeader ? this.#emittedCount - 1 : this.#emittedCount
     const { maxRows } = this.#workbook.limits
@@ -500,7 +508,12 @@ export async function* readWorksheet(
   source: CsvSourceInput,
   options: TabularReadOptions = {}
 ): AsyncGenerator<RawTabularRecord> {
+  const headerOnRow =
+    options.headerOnRow !== undefined ? assertValidHeaderOnRow(options.headerOnRow) : undefined
   const workbook = await openWorkbook(source, options.limits)
+  if (headerOnRow !== undefined) {
+    assertPreambleWithinLimits(headerOnRow, workbook.limits)
+  }
   const sheet = selectSheet(workbook, options.sheet ?? 1)
   const strings = await readSharedStrings(workbook)
   const dateStyles = await readDateStyles(workbook)
@@ -508,7 +521,8 @@ export async function* readWorksheet(
     workbook,
     strings,
     dateStyles,
-    options.countFirstRowAsHeader ?? true
+    options.countFirstRowAsHeader ?? true,
+    headerOnRow
   )
   for await (const progress of parseXml(workbook.archive.read(sheet.path), records)) {
     yield* progress.take()

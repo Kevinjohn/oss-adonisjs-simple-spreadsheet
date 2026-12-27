@@ -13,6 +13,28 @@ const DEFAULT_MAX_UNCOMPRESSED_BYTES = 20 * 1024 * 1024
 const DEFAULT_MAX_COMPRESSION_RATIO = 100
 const DEFAULT_MAX_ENTRIES = 256
 const DEFAULT_MAX_SHARED_STRINGS = 100_000
+const MAX_PREAMBLE_ROWS = 1_000
+
+/** Validates that `headerOnRow` is a 1-based physical row number. */
+export function assertValidHeaderOnRow(row: number): number {
+  if (!Number.isSafeInteger(row) || row < 1) {
+    throw new InvalidArgumentsException('Invalid headerOnRow: expected a safe integer >= 1.')
+  }
+  return row
+}
+
+/** Enforces that preamble rows skipped before `headerOnRow` stay within resource bounds. */
+export function assertPreambleWithinLimits(
+  headerOnRow: number,
+  limits: Required<SpreadsheetLimits>
+): void {
+  const maxPreamble = Math.max(limits.maxRows, MAX_PREAMBLE_ROWS)
+  if (headerOnRow - 1 > maxPreamble) {
+    throw new E_SPREADSHEET_TOO_LARGE(
+      `headerOnRow (${headerOnRow}) exceeds the ${maxPreamble}-row preamble limit.`
+    )
+  }
+}
 
 function assertNonNegativeSafeInteger(value: number, optionName: string, minimum: number): number {
   if (!Number.isSafeInteger(value) || value < minimum) {
@@ -87,6 +109,7 @@ class CsvStateMachine {
   readonly #delimiter: string
   readonly #limits: Required<SpreadsheetLimits>
   readonly #countFirstRowAsHeader: boolean
+  readonly #headerOnRow: number | undefined
   readonly #decoder = new TextDecoder('utf-8', { fatal: true })
 
   #totalBytes = 0
@@ -110,6 +133,10 @@ class CsvStateMachine {
     assertValidDelimiter(this.#delimiter)
     this.#limits = resolveSpreadsheetLimits(options.limits)
     this.#countFirstRowAsHeader = options.countFirstRowAsHeader ?? true
+    if (options.headerOnRow !== undefined) {
+      this.#headerOnRow = assertValidHeaderOnRow(options.headerOnRow)
+      assertPreambleWithinLimits(this.#headerOnRow, this.#limits)
+    }
   }
 
   #pushField(): void {
@@ -138,6 +165,10 @@ class CsvStateMachine {
     this.#rowHadQuotes = false
 
     if (isBlankUnquotedRow(current, hadQuotes)) return null
+
+    if (this.#headerOnRow !== undefined && this.#recordStartLine < this.#headerOnRow) {
+      return null
+    }
 
     const dataRowCount = this.#countFirstRowAsHeader ? this.#emittedCount : this.#emittedCount + 1
     if (dataRowCount > this.#limits.maxRows) {

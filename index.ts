@@ -17,7 +17,13 @@ export {
   escapeFormulaCell,
   hasFormulaPrefix,
 } from './src/formula_protection.ts'
-export { CsvImporter, buildCsvTemplate, defineImporter, mapHeaders } from './src/importer.ts'
+export {
+  CsvImporter,
+  buildCsvTemplate,
+  buildXlsxTemplate,
+  defineImporter,
+  mapHeaders,
+} from './src/importer.ts'
 export {
   E_SPREADSHEET_FORMULA,
   E_SPREADSHEET_HEADERS,
@@ -65,4 +71,5 @@ export type {
   TabularReadOptions,
   TabularRowContext,
   VineValidatorLike,
+  XlsxTemplateFile,
 } from './src/types.ts'
