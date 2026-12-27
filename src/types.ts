@@ -65,7 +65,10 @@ export interface SpreadsheetSheetOptions {
   columnWidths?: readonly (number | undefined)[] | Readonly<Record<number, number>>
   /** Freeze row 1 (`ySplit="1"`, `topLeftCell="A2"`) so headers stay visible while scrolling. */
   freezeHeaderRow?: boolean
-  /** Declarative style applied to the sheet's header row. */
+  /**
+   * Declarative style applied to the sheet's header row (`.xlsx` only). Not inherited across
+   * `addNewSheet()`, and cannot be combined with `noHeaderRow`.
+   */
   headerStyle?: SpreadsheetCellStyle
 }
 
@@ -180,7 +183,10 @@ export interface CsvStreamOptions extends CsvWriterOptions {
    * for column extraction order on keyed records without emitting a header line.
    */
   headers?: readonly string[]
-  /** Omit the header row while preserving keyed record column ordering. Defaults to `false`. */
+  /**
+   * Omit the header row while preserving keyed record column ordering. Cannot be combined with
+   * `headerStyle`. Defaults to `false`.
+   */
   noHeaderRow?: boolean
 }
 
