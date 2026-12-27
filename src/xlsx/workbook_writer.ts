@@ -115,6 +115,9 @@ export class XlsxEncoder implements TabularEncoder {
       rowNumber: context.rowNumber,
       column: context.columns?.[index] ?? String(index),
     })
+    if (text.includes('\0')) {
+      throw new InvalidArgumentsException(`Cell ${reference} contains a NUL byte.`)
+    }
     if (text.length > MAX_CELL_LENGTH) {
       throw new E_SPREADSHEET_TOO_LARGE(
         `Cell ${reference} exceeds Excel's ${MAX_CELL_LENGTH}-character limit.`,

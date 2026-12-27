@@ -125,17 +125,18 @@ test.group('importer formats', () => {
       registerHooks({ load(url, context, next) { loaded.push(url); return next(url, context) } })
       const { defineImporter } = await import(${JSON.stringify(new URL('../index.ts', import.meta.url).href)})
       const importer = defineImporter({ columns: { name: {} } })
-      const count = () => loaded.filter((url) => /xlsx/.test(url)).length
+      const driver = ${JSON.stringify(new URL('../src/xlsx', import.meta.url).href)}
+      const hasDriver = () => loaded.some((url) => url === driver + '.ts' || url.startsWith(driver + '/'))
       await importer.preview('name\\nAda\\n', undefined)
-      const before = count()
+      const before = hasDriver()
       await importer.preview(Buffer.from('${xlsx.toString('base64')}', 'base64'), undefined)
-      console.log(JSON.stringify([before, count() > 0]))
+      console.log(JSON.stringify([before, hasDriver()]))
     `
     const { stdout, stderr } = spawnSync(
       process.execPath,
       ['--import=@poppinss/ts-exec', '--input-type=module', '--eval', script],
       { cwd: fileURLToPath(new URL('../', import.meta.url)), encoding: 'utf8' }
     )
-    assert.equal(stdout.trim(), '[0,true]', stderr)
+    assert.equal(stdout.trim(), '[false,true]', stderr)
   })
 })

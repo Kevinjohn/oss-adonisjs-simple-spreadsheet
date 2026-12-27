@@ -119,7 +119,8 @@ export default class ExportsController {
 ```
 
 Numbers and booleans keep their type, and text goes through `formulaHandling`, which escapes by
-default. No formula cell is ever written.
+default. No formula cell is ever written. The writer refuses NUL bytes in headers and cells because the
+reader rejects them.
 
 For several sheets, use a writer:
 
@@ -135,7 +136,9 @@ await writer.close()
 ```
 
 Characters Excel forbids in a sheet name become `_`, and names are cut to 31 characters. A workbook is
-only complete after `close()`, so `toBuffer()` throws before it.
+only complete after `close()`, so `toBuffer()` throws before it. Use `toBuffer()` for workbook bytes.
+An in-memory writer's `toString()` returns an empty string before any output and throws once the
+writer has produced binary data.
 
 ## Limits
 
@@ -156,12 +159,13 @@ soon as any of these is passed:
 reader.limits({ maxBytes: 5 * 1024 * 1024, maxUncompressedBytes: 60 * 1024 * 1024 })
 ```
 
-Up to `maxBytes` of the file is held in memory; rows are read in small pieces. Document type and entity
-declarations, unsafe entry names, encrypted entries and damaged archives fail with
+The reader holds up to `maxBytes` of the file in memory and reads rows in small pieces. Document type and entity
+declarations, unsafe entry names, encrypted entries and damage to the parts being read fail with
 `E_SPREADSHEET_MALFORMED`.
 
 As with CSV, a fault near the end of a file is found after `rows()` has delivered the rows before it.
-`importer.apply()` reads the whole file before it commits anything.
+`importer.apply()` reads the selected sheet before it commits anything. It does not validate the contents
+of other sheets.
 
 ## Not supported
 

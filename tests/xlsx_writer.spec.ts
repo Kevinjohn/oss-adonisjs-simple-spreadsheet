@@ -87,6 +87,22 @@ test.group('xlsx writer', () => {
     await assert.rejects(() => write('reject'), E_SPREADSHEET_FORMULA)
   })
 
+  test('refuses NUL bytes without consuming a row or corrupting literal escape text', async ({
+    assert,
+  }) => {
+    const writer = toMemory()
+    await assert.rejects(() => writer.addHeader(['bad\0name']), InvalidArgumentsException)
+    await writer.addHeader(['name'])
+    await assert.rejects(() => writer.addRow({ name: 'A\0B' }), InvalidArgumentsException)
+    await writer.addRow({ name: 'A_x0000_B' })
+    await writer.close()
+
+    const rows = await open(writer.toBuffer()).toArray()
+    assert.lengthOf(rows, 1)
+    assert.equal(rows[0].rowNumber, 2)
+    assert.equal(rows[0].data.name, 'A_x0000_B')
+  })
+
   test('a refused row leaves the file intact', async ({ assert }) => {
     const writer = toMemory({ formulaHandling: 'reject' })
     await writer.addHeader(['name'])
