@@ -3,7 +3,7 @@
 ## Install
 
 ```sh
-pnpm add https://github.com/Kevinjohn/oss-adonisjs-simple-spreadsheet/releases/download/v0.1.1/kevinjohn-adonisjs-simple-spreadsheet-0.1.1.tgz
+pnpm add https://github.com/Kevinjohn/oss-adonisjs-simple-spreadsheet/releases/download/v0.2.0/kevinjohn-adonisjs-simple-spreadsheet-0.2.0.tgz
 ```
 
 ## Streaming reads

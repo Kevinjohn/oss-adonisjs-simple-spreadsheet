@@ -2,7 +2,7 @@
 
 Importers accept `.xlsx` files as well as CSV without any setup. For the reader and writer, pass
 `xlsxDriver()` from its own entry point. Applications that only handle CSV never load the `.xlsx` code,
-and it has no dependencies of its own. It is available from the first release after 0.1.1.
+and it has no dependencies of its own.
 
 ## Import an upload
 

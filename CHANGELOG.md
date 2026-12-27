@@ -1,15 +1,23 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 - 2026-12-27
 
 ### Added
 
 - Importers accept `.xlsx` workbooks as well as CSV, recognised by content. The `formats` option restricts them, for example `formats: ['csv']`.
 - Read and write `.xlsx` workbooks with `xlsxDriver()` from the new `./xlsx` entry point, passed as `driver` to `SimpleSpreadsheetReader` or `SimpleSpreadsheetWriter`. It has no runtime dependencies, and applications that only handle CSV do not load it. See the [`.xlsx` guide](docs/guide/xlsx.md).
 - A formula that was filled down is returned in full for every cell, with its references moved, wherever a formula's text is returned: under `'escape'`, or under `'allow'` when the file has no stored result. `rawRecords()` offers it through `sharedFormulas`.
-- Choose a sheet with `fromSheet()`, `fromSheetName()` or the importer's `sheet` option, and list them with `getSheetNames()`. Write several with `sheetName` and `addNewSheet()`.
+- Choose a sheet with `fromSheet()`, `fromSheetName()` or the importer's `sheet` option, inspect sheets with `getSheetNames()` and `hasSheet()`, write several with `sheetName` and `addNewSheet()`, and rename the active sheet with `nameCurrentSheet()`.
+- `headerOnRow(row)` on `SimpleSpreadsheetReader` and `headerOnRow` on `defineImporter()` / `CsvReaderOptions` / `CsvParserOptions` to read headers from a 1-based physical row while discarding bounded preamble rows across CSV and `.xlsx`.
+- `noHeaderRow()` on `SimpleSpreadsheetWriter` and `noHeaderRow` on `CsvStreamOptions` (`toReadable()` and `streamDownload()`), plus `Symbol.asyncDispose` on `SimpleSpreadsheetWriter` for `await using`.
+- `formatHeadersUsing(formatter)`, `getOriginalHeaders()`, and lazy batch iteration `chunks(size)` on `SimpleSpreadsheetReader`.
+- `importer.buildXlsxTemplate()` and standalone `buildXlsxTemplate()` to generate formula-safe `.xlsx` starter templates while keeping `./xlsx` lazily loaded.
+- Opt-in CSV character `encoding` (via Node.js `TextDecoder` with `fatal: true`, supporting encodings such as `'windows-1252'`, `'iso-8859-1'`, `'utf-16le'`, and `'utf-16be'`) on `SimpleSpreadsheetReader` and `defineImporter()`.
+- `preserveEmptyRows()` across CSV and `.xlsx` (including sparse `.xlsx` row gaps), bounded by `limits.maxRows`.
+- Native `Date` cell writing in `CsvCellInput` (UTC ISO-8601 in CSV, Excel 1900-calendar date serials with `yyyy-mm-dd` / `yyyy-mm-dd hh:mm:ss` formats in `.xlsx` that round-trip cleanly back to ISO-8601 strings).
+- `.xlsx` column widths (`columnWidths`), header freeze pane (`freezeHeaderRow`), and bounded declarative styling (`headerStyle`, `setHeaderStyle()`, per-row `style`, and per-sheet options on `addNewSheet()`) backed by a lazy, deduplicated `xl/styles.xml` capped at 1,024 distinct styles.
 - `SpreadsheetLimits` accepts `maxUncompressedBytes`, `maxCompressionRatio`, `maxEntries` and `maxSharedStrings`, which apply to `.xlsx` only.
-- `./types` exports `TabularFormatDriver`, the contract behind the built-in CSV format and `xlsxDriver()`.
+- `./types` exports `TabularFormatDriver`, `TabularEncoderOptions`, `SpreadsheetCellStyle`, `SpreadsheetSheetOptions`, `SpreadsheetRowWriteOptions`, and `XlsxTemplateFile`.
 
 ### Changed
 
