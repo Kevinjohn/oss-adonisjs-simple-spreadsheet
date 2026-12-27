@@ -5,7 +5,7 @@
 [![Node.js 24.11.1+](https://img.shields.io/badge/node-%3E%3D24.11.1-339933)](package.json)
 [![AdonisJS 7](https://img.shields.io/badge/AdonisJS-7-5a45ff)](https://adonisjs.com)
 
-> Pre-release (`0.1.1`). Installed from GitHub releases; not published to npm.
+> Pre-release (`0.2.0`). Installed from GitHub releases; not published to npm.
 
 Streaming, bounded, formula-safe CSV and `.xlsx` reading, writing and dry-run importing for AdonisJS 7
 applications (inspired by Laravel's `spatie/simple-excel` and `maatwebsite/excel`):
@@ -33,10 +33,10 @@ applications (inspired by Laravel's `spatie/simple-excel` and `maatwebsite/excel
 ## Install
 
 Requires Node.js 24.11.1+, `@adonisjs/core ^7.0.0`, and optionally `@vinejs/vine ^4.0.0`
-([0.1.1 release notes](https://github.com/Kevinjohn/oss-adonisjs-simple-spreadsheet/releases/tag/v0.1.1)):
+([0.2.0 release notes](https://github.com/Kevinjohn/oss-adonisjs-simple-spreadsheet/releases/tag/v0.2.0)):
 
 ```sh
-pnpm add https://github.com/Kevinjohn/oss-adonisjs-simple-spreadsheet/releases/download/v0.1.1/kevinjohn-adonisjs-simple-spreadsheet-0.1.1.tgz
+pnpm add https://github.com/Kevinjohn/oss-adonisjs-simple-spreadsheet/releases/download/v0.2.0/kevinjohn-adonisjs-simple-spreadsheet-0.2.0.tgz
 ```
 
 ## Stream CSV reads
@@ -82,7 +82,7 @@ export default class ExportsController {
 ## Excel workbooks
 
 Importers accept CSV and `.xlsx` files, recognised by content; `formats: ['csv']` restricts them. For the
-reader and writer, pass `xlsxDriver()`. Available from the first release after 0.1.1:
+reader and writer, pass `xlsxDriver()`:
 
 ```ts
 import {
