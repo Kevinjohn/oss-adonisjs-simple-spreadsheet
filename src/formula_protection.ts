@@ -1,6 +1,6 @@
 import { InvalidArgumentsException } from '@adonisjs/core/exceptions'
 import { E_SPREADSHEET_FORMULA } from './errors.ts'
-import type { FormulaHandling } from './types.ts'
+import type { FormulaHandling, RawTabularRecord } from './types.ts'
 
 // OWASP CSV Injection triggers:
 // - raw leading tab, carriage return, line feed, or other control characters
@@ -75,4 +75,19 @@ export function applyFormulaHandling(
     `Column "${context.column}" on row ${context.rowNumber} looks like a spreadsheet formula (starts with =, +, -, @, tab, newline or control prefix).`,
     context
   )
+}
+
+/** Reads one cell of `record` under `handling`, using a formula's stored result only for `'allow'`. */
+export function readCell(
+  record: RawTabularRecord,
+  index: number,
+  handling: FormulaHandling,
+  column: string
+): string {
+  const cached = handling === 'allow' ? record.cachedValues?.get(index) : undefined
+  if (cached !== undefined) return cached
+  return applyFormulaHandling(record.cells[index] ?? '', handling, {
+    rowNumber: record.rowNumber,
+    column,
+  })
 }

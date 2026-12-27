@@ -1,6 +1,6 @@
 {
   "name": "@kevinjohn/adonisjs-simple-spreadsheet",
-  "description": "Streaming, bounded, formula-safe CSV reader, writer and dry-run importer for AdonisJS 7 (inspired by spatie/simple-excel)",
+  "description": "Streaming, bounded, formula-safe CSV and .xlsx reader, writer and dry-run importer for AdonisJS 7 (inspired by spatie/simple-excel)",
   "version": "0.1.1",
   "engines": {
     "node": ">=24.11.1"
@@ -26,7 +26,8 @@
       "types": "./build/src/types.d.ts",
       "default": "./build/src/types.js"
     },
-    "./importer": "./build/src/importer.js"
+    "./importer": "./build/src/importer.js",
+    "./xlsx": "./build/src/xlsx.js"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
@@ -76,6 +77,7 @@
     "adonisjs",
     "adonisjs-7",
     "csv",
+    "xlsx",
     "spreadsheet",
     "simple-excel",
     "import",
@@ -132,7 +134,8 @@
     "entry": [
       "./index.ts",
       "./src/types.ts",
-      "./src/importer.ts"
+      "./src/importer.ts",
+      "./src/xlsx.ts"
     ],
     "outDir": "./build",
     "clean": true,

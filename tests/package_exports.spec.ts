@@ -5,6 +5,7 @@ const entrySpecifier = process.env.TEST_BUILT_EXPORTS ? '../build/index.js' : '.
 const importerSpecifier = process.env.TEST_BUILT_EXPORTS
   ? '../build/src/importer.js'
   : '../src/importer.ts'
+const xlsxSpecifier = process.env.TEST_BUILT_EXPORTS ? '../build/src/xlsx.js' : '../src/xlsx.ts'
 
 test.group('package exports', () => {
   test('root entry exports the exact expected public API', async ({ assert }) => {
@@ -57,8 +58,24 @@ test.group('package exports', () => {
     ])
   })
 
+  test('./xlsx subpath exports the driver', async ({ assert }) => {
+    const mod = await import(xlsxSpecifier)
+    assert.deepEqual(Object.keys(mod), ['xlsxDriver'])
+  })
+
+  test('has no runtime dependencies', async ({ assert }) => {
+    const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
+    assert.notProperty(pkg, 'dependencies')
+    assert.notProperty(pkg, 'optionalDependencies')
+  })
+
   test('exports map matches built targets', async ({ assert }) => {
     const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
-    assert.deepEqual(Object.keys(pkg.exports).sort(), ['.', './importer', './types'])
+    assert.deepEqual(pkg.exports, {
+      '.': './build/index.js',
+      './types': { types: './build/src/types.d.ts', default: './build/src/types.js' },
+      './importer': './build/src/importer.js',
+      './xlsx': './build/src/xlsx.js',
+    })
   })
 })

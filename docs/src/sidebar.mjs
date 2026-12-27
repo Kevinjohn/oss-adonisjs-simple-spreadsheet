@@ -4,6 +4,7 @@ export const sidebar = [
     items: [
       { label: 'Getting started', slug: 'guide/getting-started' },
       { label: 'Declarative importer', slug: 'guide/importer' },
+      { label: 'Excel workbooks (.xlsx)', slug: 'guide/xlsx' },
     ],
   },
   {

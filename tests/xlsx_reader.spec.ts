@@ -1,0 +1,834 @@
+import { createReadStream } from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
+import { test } from '@japa/runner'
+import { InvalidArgumentsException } from '@adonisjs/core/exceptions'
+import {
+  E_SPREADSHEET_FORMULA,
+  E_SPREADSHEET_HEADERS,
+  E_SPREADSHEET_MALFORMED,
+  E_SPREADSHEET_TOO_LARGE,
+  SimpleSpreadsheetReader,
+  defineImporter,
+  type SpreadsheetLimits,
+} from '../index.ts'
+import { resolveSpreadsheetLimits } from '../src/csv_parser.ts'
+import { xlsxDriver } from '../src/xlsx.ts'
+import { readXml } from '../src/xlsx/xml.ts'
+import { ZipArchive } from '../src/xlsx/zip_reader.ts'
+import {
+  type TestWorkbook,
+  buildWorkbook,
+  buildZip,
+  text,
+  workbookEntries,
+} from './helpers/xlsx.ts'
+
+const driver = xlsxDriver()
+// Written by the Python libraries XlsxWriter 3.3 and openpyxl 3.1, not by this package.
+const xlsxWriterFile = fileURLToPath(new URL('fixtures/xlsxwriter.xlsx', import.meta.url))
+const openpyxlFile = fileURLToPath(new URL('fixtures/openpyxl.xlsx', import.meta.url))
+
+function read(bytes: Buffer, limits?: SpreadsheetLimits) {
+  return SimpleSpreadsheetReader.fromBuffer(bytes, { driver, limits }).noHeaderRow()
+}
+
+/** Raw cells of every row in the sheet. */
+async function cellsOf(workbook: TestWorkbook, limits?: SpreadsheetLimits): Promise<string[][]> {
+  const rows: string[][] = []
+  for await (const record of read(buildWorkbook(workbook), limits).rawRecords()) {
+    rows.push(record.cells)
+  }
+  return rows
+}
+
+async function catchError(action: () => Promise<unknown>): Promise<any> {
+  try {
+    await action()
+  } catch (error) {
+    return error
+  }
+  throw new Error('Expected the action to fail')
+}
+
+test.group('xlsx reader', () => {
+  test('reads a workbook written by XlsxWriter', async ({ assert }) => {
+    const reader = SimpleSpreadsheetReader.fromFile(xlsxWriterFile, { driver })
+    assert.deepEqual(await reader.getSheetNames(), ['Clients', 'Second & last'])
+    const rows = await reader.toArray()
+    assert.deepEqual(
+      rows.map(({ rowNumber, data }) => ({ rowNumber, data: { ...data } })),
+      [
+        {
+          rowNumber: 2,
+          data: {
+            Name: 'Zoë & <Co> "é" 😀',
+            Joined: '2024-02-29',
+            Seen: '2024-02-29T13:45:30',
+            Opens: '09:00:00',
+            Hours: '1.5',
+            Balance: '0.3',
+            Active: 'true',
+            Total: '42',
+            Note: 'plain bold',
+          },
+        },
+        {
+          rowNumber: 4,
+          data: {
+            Name: 'Gap',
+            Joined: '',
+            Seen: '',
+            Opens: '',
+            Hours: '',
+            Balance: '',
+            Active: '',
+            Total: '',
+            Note: ' spaced\nline ',
+          },
+        },
+      ]
+    )
+  })
+
+  test('reads a 1904-calendar workbook written by openpyxl', async ({ assert }) => {
+    const [row] = await SimpleSpreadsheetReader.fromFile(openpyxlFile, { driver }).toArray()
+    assert.deepEqual(
+      { ...row.data },
+      {
+        Name: 'Ada',
+        Day: '2024-02-29',
+        Moment: '2024-02-29T13:45:30',
+        Clock: '09:00:00',
+        // openpyxl stores no result for a formula, so the formula text is all there is.
+        Total: '=1+1',
+        Flag: 'false',
+      }
+    )
+  })
+
+  test('reads buffers, streams and multipart files', async ({ assert }) => {
+    const bytes = await readFile(xlsxWriterFile)
+    const readers = [
+      SimpleSpreadsheetReader.fromBuffer(bytes, { driver }),
+      SimpleSpreadsheetReader.fromStream(createReadStream(xlsxWriterFile, { highWaterMark: 7 }), {
+        driver,
+      }),
+      SimpleSpreadsheetReader.fromMultipartFile(
+        { tmpPath: xlsxWriterFile, clientName: 'clients.csv' },
+        { driver }
+      ),
+      SimpleSpreadsheetReader.from(bytes, { driver }),
+    ]
+    for (const reader of readers) {
+      const rows = await reader.toArray()
+      assert.deepEqual(
+        rows.map((row) => row.data.Name),
+        ['Zoë & <Co> "é" 😀', 'Gap']
+      )
+    }
+  })
+
+  test('selects sheets by position and by name', async ({ assert }) => {
+    const open = () => SimpleSpreadsheetReader.fromFile(xlsxWriterFile, { driver })
+    assert.deepEqual(await open().fromSheet(1).fromSheet(2).getHeaders(), ['Code'])
+    const rows = await open().fromSheetName('Second & last').toArray()
+    assert.equal(rows[0].data.Code, 'X1')
+
+    const missingNumber = await catchError(() => open().fromSheet(3).toArray())
+    assert.instanceOf(missingNumber, E_SPREADSHEET_MALFORMED)
+    assert.match(missingNumber.message, /no sheet number 3/)
+    const missingName = await catchError(() => open().fromSheetName('clients').toArray())
+    assert.instanceOf(missingName, E_SPREADSHEET_MALFORMED)
+    assert.match(missingName.message, /no sheet named "clients"/)
+
+    for (const invalid of [0, -1, 1.5, Number.NaN, '1' as unknown as number]) {
+      assert.throws(() => open().fromSheet(invalid), InvalidArgumentsException)
+    }
+    assert.throws(() => open().fromSheetName(''), InvalidArgumentsException)
+    assert.throws(() => open().fromSheetName(1 as unknown as string), InvalidArgumentsException)
+  })
+
+  test('refuses sheet selection for CSV', async ({ assert }) => {
+    const csv = SimpleSpreadsheetReader.fromString('a\n1\n')
+    assert.throws(() => csv.fromSheet(1), InvalidArgumentsException)
+    assert.throws(() => csv.fromSheetName('a'), InvalidArgumentsException)
+    assert.instanceOf(await catchError(() => csv.getSheetNames()), InvalidArgumentsException)
+    assert.throws(
+      () => defineImporter({ columns: { a: {} }, formats: ['csv'], sheet: 'a' }),
+      InvalidArgumentsException
+    )
+  })
+
+  test('leaves chart sheets out of the sheet list', async ({ assert }) => {
+    const entries = workbookEntries({ rows: `<row>${text('A1', 'x')}</row>` })
+    entries[0].content =
+      '<workbook><sheets><sheet name="Chart" r:id="rId9"/><sheet name="Data" r:id="rId1"/></sheets></workbook>'
+    entries[1].content = String(entries[1].content).replace(
+      '</Relationships>',
+      '<Relationship Id="rId9" Type="http://x/chartsheet" Target="chartsheets/sheet1.xml"/></Relationships>'
+    )
+    const reader = read(buildZip(entries))
+    assert.deepEqual(await reader.getSheetNames(), ['Data'])
+
+    // Skipping a sheet that cannot be found would silently import the next one.
+    const orphan = entries.map((entry) => ({ ...entry }))
+    orphan[0].content =
+      '<workbook><sheets><sheet name="Lost" r:id="rId8"/><sheet name="Data" r:id="rId1"/></sheets></workbook>'
+    const error = await catchError(() => read(buildZip(orphan)).toArray())
+    assert.instanceOf(error, E_SPREADSHEET_MALFORMED)
+    assert.match(error.message, /where sheet "Lost" is/)
+    const [row] = await reader.toArray()
+    assert.equal(row.data[0], 'x')
+  })
+
+  test('finds a main part with another name and reads ZIP64 sizes', async ({ assert }) => {
+    const entries = workbookEntries({ rows: `<row>${text('A1', 'x')}</row>` })
+    entries[0].name = 'office/book2.xml'
+    entries[1].name = 'office/_rels/book2.xml.rels'
+    entries[2].name = 'office/worksheets/sheet1.xml'
+    entries.push({
+      name: '_rels/.rels',
+      content:
+        '<Relationships><Relationship Id="a" Type="http://x/officeDocument" Target="/office/./book2.xml"/></Relationships>',
+    })
+    const zip64 = entries.map((entry) => ({ ...entry, zip64: true }))
+    for (const bytes of [buildZip(entries), buildZip(zip64)]) {
+      const [row] = await read(bytes).toArray()
+      assert.equal(row.data[0], 'x')
+    }
+  })
+
+  test('keeps long identifiers exact and skips rows of blank formulas', async ({ assert }) => {
+    const blank = '<row><c t="str"><f>IF(A1="","",A1)</f><v></v></c></row>'
+    assert.deepEqual(
+      await cellsOf({
+        rows: `<row><c><v>1234567890123456789</v></c><c><v>-9007199254740993</v></c><c><v>12</v></c></row>${blank}`,
+      }),
+      [['1234567890123456789', '-9007199254740993', '12']]
+    )
+  })
+
+  test('keeps sparse cells in their columns and skips blank rows', async ({ assert }) => {
+    const reader = read(
+      buildWorkbook({
+        rows: `<row r="2">${text('A2', 'a')}${text('D2', 'd')}</row><row r="3"><c r="A3" s="1"/>${text('B3', ' ')}</row><row r="7">${text('B7', 'b')}<c r="ZZ7" s="1"/></row><row><c t="b"><v>0</v></c><c><v>7</v></c></row>`,
+      })
+    )
+    const records = []
+    for await (const record of reader.rawRecords()) records.push(record)
+    assert.deepEqual(records, [
+      { rowNumber: 2, cells: ['a', '', '', 'd'] },
+      { rowNumber: 7, cells: ['', 'b'] },
+      { rowNumber: 8, cells: ['false', '7'] },
+    ])
+  })
+
+  test('decodes every cell type', async ({ assert }) => {
+    const rows = await cellsOf({
+      strings:
+        '<si><t>one</t></si><si><r><t>ri</t></r><r><t>ch</t></r><rPh><t>phonetic</t></rPh></si>',
+      rows: `<row>
+        <c t="s"><v>0</v></c><c t="s"><v>1</v></c><c t="str"><v>a &lt;&#x26;&#38; b</v></c>
+        <c><v>1.1000000000000001</v></c><c><v>1E+20</v></c><c t="e"><v>#N/A</v></c>
+        <c t="d"><v>2024-01-02</v></c><c t="inlineStr"><is><r><t>_x0041_</t></r><rPh><t>no</t></rPh></is></c>
+        <c><v><![CDATA[5]]></v></c><c t="s"><v/></c><c><v>8</v></c>
+      </row>`,
+    })
+    assert.deepEqual(rows, [
+      [
+        'one',
+        'rich',
+        'a <&& b',
+        '1.1',
+        '100000000000000000000',
+        '#N/A',
+        '2024-01-02',
+        'A',
+        '5',
+        '',
+        '8',
+      ],
+    ])
+  })
+
+  test('decodes escapes within one text run, not across two', async ({ assert }) => {
+    const runs = '<r><t>job_x00</t></r><r><t>41_id_x0042_ _X0043_</t></r>'
+    assert.deepEqual(
+      await cellsOf({
+        strings: `<si>${runs}</si>`,
+        rows: `<row><c t="s"><v>0</v></c><c t="inlineStr"><is>${runs}</is></c></row>`,
+      }),
+      [['job_x0041_idB _X0043_', 'job_x0041_idB _X0043_']]
+    )
+  })
+
+  test('reads a stream that reuses its buffer', async ({ assert }) => {
+    const bytes = await readFile(openpyxlFile)
+    async function* reused() {
+      const shared = Buffer.alloc(500)
+      for (let at = 0; at < bytes.length; at += shared.length) {
+        const size = bytes.copy(shared, 0, at)
+        yield shared.subarray(0, size)
+      }
+    }
+    const [row] = await SimpleSpreadsheetReader.fromStream(reused(), { driver }).toArray()
+    assert.equal(row.data.Name, 'Ada')
+  })
+
+  test('accepts namespace prefixes, comments and split carriage returns', async ({ assert }) => {
+    const padding = 'x'.repeat(16 * 1024 - 97)
+    const rows = await cellsOf(
+      {
+        sheet: `\uFEFF<?xml version="1.0"?>\r\n<!-- ${'-'.repeat(40_000)} --><x:worksheet xmlns:x="a>b"><x:sheetData><x:row><x:c t='str'><x:v>${padding}\r\n${padding}\r\n${padding}&amp;</x:v></x:c></x:row></x:sheetData></x:worksheet>\n`,
+      },
+      { maxCompressionRatio: 5000 }
+    )
+    assert.deepEqual(rows, [[`${padding}\n${padding}\n${padding}&`]])
+  })
+
+  test('reads XML the same way however it is split into chunks', async ({ assert }) => {
+    const document = Buffer.from(
+      `<?xml version="1.0"?><!-- a > b --><a x="1 > 0" y='&lt;"'>é&#x1F600;&#00000000000000000000065;\r\n<![CDATA[<&]]]><b/></a>`
+    )
+    const eventsFor = async (size: number) => {
+      const events: string[] = []
+      let pending = ''
+      async function* chunks() {
+        for (let at = 0; at < document.length; at += size) yield document.subarray(at, at + size)
+      }
+      await readXml(chunks(), {
+        open(name, attributes, parent) {
+          events.push(pending, `<${parent}/${name} ${JSON.stringify([...attributes])}`)
+          pending = ''
+        },
+        text: (value) => void (pending += value),
+        close(name) {
+          events.push(pending, `>${name}`)
+          pending = ''
+        },
+      })
+      return events
+    }
+    const expected = [
+      '',
+      '</a [["x","1 > 0"],["y","<\\""]]',
+      'é😀A\n<&]',
+      '<a/b []',
+      '',
+      '>b',
+      '',
+      '>a',
+    ]
+    for (const size of [1, 2, 3, 5, 1000]) assert.deepEqual(await eventsFor(size), expected)
+  })
+
+  test('converts date serials in both calendars', async ({ assert }) => {
+    const styles =
+      '<numFmts><numFmt numFmtId="164" formatCode="&quot;d&quot;0.00"/><numFmt numFmtId="165" formatCode="[$-409]mmm\\ yyyy;@"/><numFmt numFmtId="166" formatCode="[hh]:mm"/><numFmt numFmtId="167" formatCode="mmmm"/><numFmt numFmtId="168" formatCode="h:mm AM/PM"/><numFmt numFmtId="169" formatCode="[&gt;=40000]yyyy-mm-dd;0"/><numFmt numFmtId="170" formatCode="[Red]yyyy;[h]:mm"/></numFmts>' +
+      '<cellStyleXfs><xf numFmtId="14"/></cellStyleXfs>' +
+      `<cellXfs>${[0, 14, 22, 20, 164, 165, 166, 167, 168, 169, 170].map((id) => `<xf numFmtId="${id}"/>`).join('')}</cellXfs>`
+    const cell = (style: number, serial: number) => `<c s="${style}"><v>${serial}</v></c>`
+    const row = (cells: Array<[number, number]>) =>
+      `<row>${cells.map(([style, serial]) => cell(style, serial)).join('')}</row>`
+
+    const cases: Array<[number, number, string, string]> = [
+      // style, serial, 1900 calendar, 1904 calendar
+      [0, 45351, '45351', '45351'],
+      [1, 45351, '2024-02-29', '2028-03-01'],
+      [2, 45351.573264, '2024-02-29T13:45:30.010', '2028-03-01T13:45:30.010'],
+      [3, 0.5, '12:00:00', '12:00:00'],
+      [3, 0.999999999, '00:00:00', '00:00:00'],
+      [3, 45351.5, '2024-02-29T12:00:00', '2028-03-01T12:00:00'],
+      [4, 45351, '45351', '45351'],
+      [5, 45351, '2024-02-29', '2028-03-01'],
+      [6, 1.5, '1.5', '1.5'],
+      [7, 45351, '2024-02-29', '2028-03-01'],
+      [8, 0.75, '18:00:00', '18:00:00'],
+      [9, 42, '42', '42'],
+      [10, 45351, '2024-02-29', '2028-03-01'],
+      [1, 1, '1900-01-01', '1904-01-02'],
+      [1, 59, '1900-02-28', '1904-02-29'],
+      // Excel's 29 February 1900 is not a real date.
+      [1, 60, '60', '1904-03-01'],
+      [1, 61, '1900-03-01', '1904-03-02'],
+      [1, 0, '00:00:00', '1904-01-01'],
+      [1, -1, '-1', '-1'],
+      [1, 2958465, '9999-12-31', '2958465'],
+      [1, 2958466, '2958466', '2958466'],
+    ]
+    const rows = row(cases.map(([style, serial]) => [style, serial]))
+    assert.deepEqual(await cellsOf({ styles, rows }), [cases.map((entry) => entry[2])])
+    assert.deepEqual(await cellsOf({ styles, rows, date1904: true }), [
+      cases.map((entry) => entry[3]),
+    ])
+  })
+
+  test('never evaluates formulas and applies formulaHandling to them', async ({ assert }) => {
+    const bytes = buildWorkbook({
+      rows: `<row>${text('A1', 'total')}${text('B1', 'text')}</row><row><c r="A2"><f>SUM(A3:A4)</f><v>3</v></c>${text('B2', '=SUM(A1)')}</row>`,
+    })
+    const open = () => SimpleSpreadsheetReader.fromBuffer(bytes, { driver })
+
+    const [allowed] = await open().toArray()
+    assert.deepEqual({ ...allowed.data }, { total: '3', text: '=SUM(A1)' })
+    const [escaped] = await open().formulaHandling('escape').toArray()
+    assert.deepEqual({ ...escaped.data }, { total: "'=SUM(A3:A4)", text: "'=SUM(A1)" })
+    const rejected = await catchError(() => open().formulaHandling('reject').toArray())
+    assert.instanceOf(rejected, E_SPREADSHEET_FORMULA)
+    assert.equal(rejected.rowNumber, 2)
+    assert.equal(rejected.column, 'total')
+
+    // A formula that shares its text with another cell is still a formula.
+    const shared = buildWorkbook({
+      rows: `<row>${text('A1', 'total')}</row><row><c r="A2"><f t="shared" si="0"/><v>3</v></c></row>`,
+    })
+    const sharedError = await catchError(() =>
+      SimpleSpreadsheetReader.fromBuffer(shared, { driver, formulaHandling: 'reject' }).toArray()
+    )
+    assert.instanceOf(sharedError, E_SPREADSHEET_FORMULA)
+  })
+
+  test('delivers the rows before a fault to a caller that stops there', async ({ assert }) => {
+    const bytes = buildWorkbook({
+      rows: `<row>${text('A1', 'a')}</row><row>${text('A2', '1')}</row><row>${text('B9', 'x')}</row>`,
+    })
+    const reader = SimpleSpreadsheetReader.fromBuffer(bytes, { driver })
+    const [row] = await reader.take(1).toArray()
+    assert.equal(row.data.a, '1')
+    assert.deepEqual(await reader.getHeaders(), ['a'])
+  })
+})
+
+test.group('xlsx importer', () => {
+  const importer = defineImporter({
+    driver,
+    sheet: 'Data',
+    columns: { name: { required: true, aliases: ['Full Name'] }, total: {} },
+  })
+  const header = `<row r="1">${text('A1', 'Full Name')}${text('C1', 'Total')}</row>`
+
+  test('previews and applies rows', async ({ assert }) => {
+    const bytes = buildWorkbook({
+      rows: `${header}<row r="2">${text('A2', 'Ada')}<c r="C2"><v>3</v></c></row>`,
+    })
+    const preview = await importer.preview(bytes, undefined)
+    assert.deepEqual(preview.counts, { create: 1, skip: 0, error: 0 })
+    let committed: unknown
+    const result = await importer.apply(bytes, undefined, async (rows) => {
+      committed = rows.map((row) => ({ ...row }))
+    })
+    assert.equal(result.created, 1)
+    assert.deepEqual(committed, [{ name: 'Ada', total: '3' }])
+  })
+
+  test('reports formulas as row errors by default', async ({ assert }) => {
+    const bytes = buildWorkbook({
+      rows: `${header}<row r="2">${text('A2', 'Ada')}<c r="C2"><f>1+2</f><v>3</v></c></row>`,
+    })
+    const preview = await importer.preview(bytes, undefined)
+    assert.equal(preview.rows[0].outcome, 'error')
+    assert.match(
+      preview.rows[0].reason!,
+      /Column "total" on row 2 looks like a spreadsheet formula/
+    )
+  })
+
+  test('uses the stored result where a column allows formulas', async ({ assert }) => {
+    const lenient = defineImporter({
+      driver,
+      columns: { name: {}, total: { formulaHandling: 'allow' } },
+      labelFor: (raw) => raw.total,
+    })
+    const bytes = buildWorkbook({
+      rows: `<row>${text('A1', 'total')}</row><row><c r="A2"><f>1+2</f><v>3</v></c></row>`,
+    })
+    const preview = await lenient.preview(bytes, undefined)
+    assert.equal(preview.rows[0].label, '3')
+  })
+
+  test('maps a formula header by its stored result where formulas are allowed', async ({
+    assert,
+  }) => {
+    const definition = { driver, columns: { name: { required: true }, age: {} } }
+    const bytes = buildWorkbook({
+      rows: `<row><c r="A1" t="str"><f>"na"&amp;"me"</f><v>name</v></c>${text('B1', 'age')}</row><row>${text('A2', 'Ada')}${text('B2', '25')}</row>`,
+    })
+    let committed: unknown
+    await defineImporter({ ...definition, formulaHandling: 'allow' }).apply(
+      bytes,
+      undefined,
+      async (rows) => {
+        committed = rows.map((row) => ({ ...row }))
+      }
+    )
+    assert.deepEqual(committed, [{ name: 'Ada', age: '25' }])
+    const refused = await catchError(() => defineImporter(definition).preview(bytes, undefined))
+    assert.instanceOf(refused, E_SPREADSHEET_HEADERS)
+  })
+
+  test('imports the selected sheet and gives no CSV advice', async ({ assert }) => {
+    const second = defineImporter({ driver, sheet: 2, columns: { code: { required: true } } })
+    const preview = await second.preview(await readFile(xlsxWriterFile), undefined)
+    assert.equal(preview.rows[0].label, 'X1')
+    const error = await catchError(() =>
+      importer.preview(buildWorkbook({ rows: `<row>${text('A1', 'Name;Total')}</row>` }), undefined)
+    )
+    assert.instanceOf(error, E_SPREADSHEET_HEADERS)
+    assert.notMatch(error.message, /semicolon/)
+  })
+
+  test('rejects values beyond the headers and an empty sheet', async ({ assert }) => {
+    const shifted = await catchError(() =>
+      importer.preview(
+        buildWorkbook({ rows: `${header}<row r="2">${text('D2', 'extra')}</row>` }),
+        undefined
+      )
+    )
+    assert.instanceOf(shifted, E_SPREADSHEET_MALFORMED)
+    assert.equal(shifted.rowNumber, 2)
+    assert.throws(() => importer.buildTemplate(), InvalidArgumentsException)
+    const empty = await catchError(() => importer.preview(buildWorkbook(), undefined))
+    assert.instanceOf(empty, E_SPREADSHEET_HEADERS)
+  })
+})
+
+test.group('xlsx resource limits', () => {
+  const oneRow = `<row>${text('A1', 'a')}</row>`
+
+  test('enforces row, column and file size limits', async ({ assert }) => {
+    const twoRows = `${oneRow}<row>${text('A2', 'b')}</row>`
+    assert.lengthOf(await cellsOf({ rows: twoRows }, { maxRows: 2 }), 2)
+    const rows = await catchError(() => cellsOf({ rows: twoRows }, { maxRows: 1 }))
+    assert.instanceOf(rows, E_SPREADSHEET_TOO_LARGE)
+    assert.equal(rows.rowNumber, 2)
+
+    // The header row does not count.
+    const withHeader = SimpleSpreadsheetReader.fromBuffer(buildWorkbook({ rows: twoRows }), {
+      driver,
+      limits: { maxRows: 1 },
+    })
+    assert.lengthOf(await withHeader.toArray(), 1)
+
+    const wide = { rows: `<row>${text('C1', 'c')}</row>` }
+    assert.deepEqual(await cellsOf(wide, { maxColumns: 3 }), [['', '', 'c']])
+    assert.instanceOf(
+      await catchError(() => cellsOf(wide, { maxColumns: 2 })),
+      E_SPREADSHEET_TOO_LARGE
+    )
+
+    const { length } = buildWorkbook({ rows: oneRow })
+    assert.lengthOf(await cellsOf({ rows: oneRow }, { maxBytes: length }), 1)
+    assert.instanceOf(
+      await catchError(() => cellsOf({ rows: oneRow }, { maxBytes: length - 1 })),
+      E_SPREADSHEET_TOO_LARGE
+    )
+  })
+
+  test('stops a zip bomb while it decompresses', async ({ assert }) => {
+    const bomb = Buffer.alloc(30 * 1024 * 1024, ' ')
+    const ratio = await catchError(() =>
+      cellsOf({ sheet: bomb }, { maxUncompressedBytes: 2 ** 40 })
+    )
+    assert.instanceOf(ratio, E_SPREADSHEET_TOO_LARGE)
+    assert.match(ratio.message, /100:1 compression ratio/)
+    assert.equal(ratio.status, 413)
+
+    const declared = await catchError(() => cellsOf({ sheet: bomb }))
+    assert.instanceOf(declared, E_SPREADSHEET_TOO_LARGE)
+    assert.match(declared.message, /decompressed limit/)
+
+    // An archive that lies about its size is caught by the bytes it actually produces.
+    const entries = workbookEntries()
+    entries[2] = { name: entries[2].name, content: bomb, declaredSize: 10 }
+    const lying = await catchError(() =>
+      read(buildZip(entries), { maxCompressionRatio: 5000 }).toArray()
+    )
+    assert.instanceOf(lying, E_SPREADSHEET_TOO_LARGE)
+    assert.match(lying.message, /decompressed limit/)
+  })
+
+  test('decompresses in small pieces and never beyond the limit', async ({ assert }) => {
+    const bytes = buildZip([
+      { name: 'a', content: Buffer.alloc(10 * 1024 * 1024), declaredSize: 1 },
+    ])
+    const limits = resolveSpreadsheetLimits({
+      maxUncompressedBytes: 1024 * 1024,
+      maxCompressionRatio: 5000,
+    })
+    let total = 0
+    const error = await catchError(async () => {
+      for await (const chunk of new ZipArchive(bytes, limits).read('a')) {
+        assert.isAtMost(chunk.length, 64 * 1024)
+        total += chunk.length
+      }
+    })
+    assert.instanceOf(error, E_SPREADSHEET_TOO_LARGE)
+    assert.isAbove(total, 512 * 1024)
+    assert.isAtMost(total, 1024 * 1024)
+  })
+
+  test('padding an entry does not raise its compression allowance', async ({ assert }) => {
+    const bytesOf = (size: number) =>
+      buildZip([{ name: 'a', content: Buffer.alloc(size), padding: 60_000 }])
+    const readAll = async (bytes: Buffer) => {
+      const limits = resolveSpreadsheetLimits({ maxCompressionRatio: 10 })
+      for await (const chunk of new ZipArchive(bytes, limits).read('a')) assert.isNotEmpty(chunk)
+    }
+    const bomb = await catchError(() => readAll(bytesOf(500_000)))
+    assert.instanceOf(bomb, E_SPREADSHEET_TOO_LARGE)
+    assert.match(bomb.message, /10:1 compression ratio/)
+    const small = await catchError(() => readAll(bytesOf(1000)))
+    assert.instanceOf(small, E_SPREADSHEET_MALFORMED)
+    assert.match(small.message, /data after its end/)
+  })
+
+  test('hands on uncompressed entries in pieces', async ({ assert }) => {
+    const bytes = buildZip([{ name: 'a', content: Buffer.alloc(100_000), method: 0 }])
+    let total = 0
+    for await (const chunk of new ZipArchive(bytes, resolveSpreadsheetLimits()).read('a')) {
+      assert.isAtMost(chunk.length, 16 * 1024)
+      total += chunk.length
+    }
+    assert.equal(total, 100_000)
+  })
+
+  test('refuses text longer than a cell before decoding it', async ({ assert }) => {
+    const escapes = '_x0041_'.repeat(32_768)
+    const limits = { maxCompressionRatio: 5000 }
+    const sources: TestWorkbook[] = [
+      { rows: `<row><c t="str"><v>${escapes}</v></c></row>` },
+      { rows: `<row><c><f>${escapes}</f></c></row>` },
+      { strings: `<si><t>${escapes}</t></si>` },
+    ]
+    for (const source of sources) {
+      const error = await catchError(() => cellsOf(source, limits))
+      assert.instanceOf(error, E_SPREADSHEET_TOO_LARGE)
+      assert.match(error.message, /32767-character limit/)
+    }
+    const longest = `<row><c t="str"><v>${escapes.slice(7)}</v></c></row>`
+    const [[cell]] = await cellsOf({ rows: longest }, limits)
+    assert.lengthOf(cell, 32_767)
+  })
+
+  test('counts decompressed bytes across entries', async ({ assert }) => {
+    const entries = workbookEntries({ sheet: `<worksheet>${' '.repeat(1000)}</worksheet>` })
+    // The sheet alone fits; together with the parts read before it, it does not.
+    entries[2].declaredSize = 0
+    const error = await catchError(() =>
+      read(buildZip(entries), { maxUncompressedBytes: 1100 }).toArray()
+    )
+    assert.instanceOf(error, E_SPREADSHEET_TOO_LARGE)
+  })
+
+  test('allows high compression in small entries', async ({ assert }) => {
+    const sheet = `<worksheet>${' '.repeat(60_000)}<sheetData>${oneRow}</sheetData></worksheet>`
+    assert.lengthOf(await cellsOf({ sheet }), 1)
+  })
+
+  test('limits archive entries and shared strings', async ({ assert }) => {
+    const extra = Array.from({ length: 254 }, (_, index) => ({ name: `f${index}`, content: '' }))
+    const entries = await catchError(() => cellsOf({ rows: oneRow, extra }))
+    assert.instanceOf(entries, E_SPREADSHEET_TOO_LARGE)
+    assert.match(entries.message, /256-entry limit/)
+    assert.lengthOf(await cellsOf({ rows: oneRow, extra: extra.slice(1) }), 1)
+
+    const strings = '<si><t>x</t></si>'.repeat(3)
+    assert.lengthOf(await cellsOf({ rows: oneRow, strings }, { maxSharedStrings: 3 }), 1)
+    const tooMany = await catchError(() =>
+      cellsOf({ rows: oneRow, strings }, { maxSharedStrings: 2 })
+    )
+    assert.instanceOf(tooMany, E_SPREADSHEET_TOO_LARGE)
+  })
+
+  test('limits text multiplied by repeating one shared string', async ({ assert }) => {
+    const error = await catchError(() =>
+      cellsOf(
+        {
+          strings: `<si><t>${'x'.repeat(5000)}</t></si>`,
+          rows: `<row>${'<c t="s"><v>0</v></c>'.repeat(10)}</row>`,
+        },
+        { maxUncompressedBytes: 40_000 }
+      )
+    )
+    assert.instanceOf(error, E_SPREADSHEET_TOO_LARGE)
+    assert.match(error.message, /Cell text exceeds/)
+
+    // Each character counts once: 7 x 5000 fits within 40,000.
+    const [cells] = await cellsOf(
+      {
+        strings: `<si><t>${'x'.repeat(5000)}</t></si>`,
+        rows: `<row>${'<c t="s"><v>0</v></c>'.repeat(7)}</row>`,
+      },
+      { maxUncompressedBytes: 40_000 }
+    )
+    assert.lengthOf(cells, 7)
+  })
+
+  test('validates the archive limits', async ({ assert }) => {
+    for (const key of [
+      'maxUncompressedBytes',
+      'maxCompressionRatio',
+      'maxEntries',
+      'maxSharedStrings',
+    ]) {
+      assert.throws(() => read(buildWorkbook(), { [key]: -1 }), InvalidArgumentsException)
+    }
+  })
+})
+
+test.group('xlsx hostile input', () => {
+  async function assertMalformed(assert: any, bytes: Buffer, message?: RegExp) {
+    const error = await catchError(() => read(bytes).toArray())
+    assert.instanceOf(error, E_SPREADSHEET_MALFORMED)
+    assert.equal(error.status, 400)
+    if (message) assert.match(error.message, message)
+  }
+
+  test('rejects files that are not .xlsx', async ({ assert }) => {
+    const ole2 = Buffer.concat([Buffer.from('d0cf11e0a1b11ae1', 'hex'), Buffer.alloc(600)])
+    await assertMalformed(assert, ole2, /legacy \.xls or password-protected.*CSV UTF-8/)
+    await assertMalformed(assert, Buffer.from('name\nAda\n'), /not an \.xlsx workbook/)
+    await assertMalformed(assert, Buffer.alloc(0), /not an \.xlsx workbook/)
+    await assertMalformed(
+      assert,
+      buildZip([{ name: 'content.xml', content: '<x/>' }]),
+      /not an \.xlsx workbook/
+    )
+    const string = SimpleSpreadsheetReader.fromString('name\nAda\n', { driver })
+    assert.instanceOf(await catchError(() => string.toArray()), InvalidArgumentsException)
+  })
+
+  test('rejects document types and entities in every part', async ({ assert }) => {
+    const bomb =
+      '<!DOCTYPE lolz [<!ENTITY lol "lol"><!ENTITY lol2 "&lol;&lol;&lol;">]><worksheet>&lol2;</worksheet>'
+    const external = '<!DOCTYPE x SYSTEM "file:///etc/passwd"><worksheet><sheetData/></worksheet>'
+    for (const document of [bomb, external, '<worksheet><!ENTITY a "b"></worksheet>']) {
+      for (const part of [0, 1, 2, 3, 4]) {
+        const entries = workbookEntries({ strings: '', styles: '' })
+        entries[part].content = document
+        await assertMalformed(assert, buildZip(entries), /declarations are not allowed/)
+      }
+    }
+    await assertMalformed(assert, buildWorkbook({ sheet: '<a>&lol;</a>' }), /unknown entity/)
+  })
+
+  test('rejects unsafe entry names', async ({ assert }) => {
+    for (const name of ['../evil', 'a/../../b', '/etc/passwd', 'a\\b', 'a\0b', '']) {
+      await assertMalformed(
+        assert,
+        buildWorkbook({ extra: [{ name, content: 'x' }] }),
+        /unsafe entry name/
+      )
+    }
+    await assertMalformed(
+      assert,
+      buildWorkbook({ extra: [{ name: 'XL/Workbook.xml', content: '<x/>' }] }),
+      /same entry twice/
+    )
+  })
+
+  test('rejects encrypted, damaged and unsupported archives', async ({ assert }) => {
+    await assertMalformed(
+      assert,
+      buildWorkbook({ extra: [{ name: 'x', content: 'x', flags: 1 }] }),
+      /Password-protected/
+    )
+
+    const withSheet = (change: object) => {
+      const entries = workbookEntries({ rows: `<row>${text('A1', 'a')}</row>` })
+      Object.assign(entries[2], change)
+      return buildZip(entries)
+    }
+    assert.lengthOf(await read(withSheet({ method: 0 })).toArray(), 1)
+    await assertMalformed(assert, withSheet({ method: 12 }), /unsupported compression/)
+    await assertMalformed(assert, withSheet({ crc: 1 }), /checksum/)
+    await assertMalformed(assert, withSheet({ declaredSize: 1 }), /checksum/)
+
+    const good = buildWorkbook({ rows: `<row>${text('A1', 'a')}</row>` })
+    await assertMalformed(assert, good.subarray(0, good.length - 1), /no central directory/)
+    await assertMalformed(assert, good.subarray(0, 10), /no central directory/)
+    const zip64 = buildZip([{ name: 'a', content: 'x', zip64: true }])
+    zip64.writeUInt16LE(0x99, zip64.indexOf(Buffer.from([1, 0, 24, 0])))
+    await assertMalformed(assert, zip64, /no readable size/)
+    const missing = workbookEntries()
+    await assertMalformed(assert, buildZip([missing[0]]), /workbook\.xml\.rels" is missing/)
+
+    const change = (at: number, value: number) => {
+      const bytes = Buffer.from(good)
+      bytes.writeUInt32LE(value, at)
+      return bytes
+    }
+    const directory = good.readUInt32LE(good.length - 6)
+    await assertMalformed(assert, change(good.length - 6, 0xffffffff), /directory is damaged/)
+    await assertMalformed(assert, change(directory + 46 - 18, 0xffff), /directory is damaged/)
+    await assertMalformed(assert, change(directory + 42, 0xfffffff0), /is damaged/)
+    await assertMalformed(assert, change(directory + 20, 0x7fffffff), /is truncated/)
+    // Break the first deflate block of the first entry.
+    await assertMalformed(assert, change(45, 0xffffffff), /cannot be decompressed/)
+  })
+
+  test('rejects invalid XML', async ({ assert }) => {
+    const documents: Array<string | Buffer> = [
+      '',
+      '<a>',
+      '<a></b>',
+      '</a>',
+      '<a/><b/>',
+      '<a/>text',
+      'text<a/>',
+      '<![CDATA[x]]><a/>',
+      '<a',
+      '<a><!-- unfinished',
+      '<a><!',
+      '<a>&amp</a>',
+      '<a>& </a>',
+      '<a>&#0;</a>',
+      '<a>&#xD800;</a>',
+      '<a>&#x110000;</a>',
+      '<a>\0</a>',
+      '<a b="1" b="2"/>',
+      '<a b=1/>',
+      '<a b="<"/>',
+      '< a/>',
+      '<a/',
+      `${'<a>'.repeat(65)}${'</a>'.repeat(65)}`,
+      Buffer.from('<a>\xff</a>', 'latin1'),
+      Buffer.from('<a>\xc3', 'latin1'),
+    ]
+    for (const sheet of documents) {
+      await assertMalformed(assert, buildWorkbook({ sheet }), /invalid XML/)
+    }
+    const longTag = `<a b="${Buffer.from(
+      Array.from({ length: 1_100_000 }, (_, index) => 97 + ((index * index) % 23))
+    )}"/>`
+    const error = await catchError(() => cellsOf({ sheet: longTag }, { maxCompressionRatio: 5000 }))
+    assert.match(error.message, /tag is too long/)
+  })
+
+  test('rejects misplaced rows and unreadable cells', async ({ assert }) => {
+    const rows = [
+      '<row r="0"/>',
+      '<row r="x"/>',
+      '<row r="1048577"/>',
+      '<row r="2"/><row r="2"/>',
+      '<row r="3"/><row r="2"/>',
+      `<row r="2">${text('A3', 'x')}</row>`,
+      `<row r="1">${text('B1', 'x')}${text('A1', 'x')}</row>`,
+      `<row r="1">${text('XFE1', 'x')}</row>`,
+      `<row r="1">${text('1A', 'x')}</row>`,
+      '<row><c><v>abc</v></c></row>',
+      '<row><c><v>1e999</v></c></row>',
+      '<row><c t="b"><v>2</v></c></row>',
+      '<row><c t="s"><v>0</v></c></row>',
+      '<row><c t="s"><v>-1</v></c></row>',
+      '<row><c t="zz"><v>1</v></c></row>',
+    ]
+    for (const row of rows) await assertMalformed(assert, buildWorkbook({ rows: row }))
+    await assertMalformed(
+      assert,
+      buildWorkbook({ rows: `<row>${text('A1', 'a_x0000_b')}</row>` }),
+      /NUL byte/
+    )
+  })
+})

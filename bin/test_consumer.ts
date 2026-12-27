@@ -64,6 +64,7 @@ import {
 } from '@kevinjohn/adonisjs-simple-spreadsheet'
 import type { FormulaHandling as SubpathFormulaHandling } from '@kevinjohn/adonisjs-simple-spreadsheet/types'
 import { mapHeaders } from '@kevinjohn/adonisjs-simple-spreadsheet/importer'
+import { xlsxDriver } from '@kevinjohn/adonisjs-simple-spreadsheet/xlsx'
 
 const handling: FormulaHandling = 'reject'
 const sameHandling: SubpathFormulaHandling = handling
@@ -90,6 +91,24 @@ assert.ok(importer instanceof CsvImporter)
 const preview = await importer.preview('name\\n=EVIL\\n', undefined)
 assert.equal(preview.counts.error, 1)
 assert.equal(errors.E_SPREADSHEET_FORMULA.code, 'E_SPREADSHEET_FORMULA')
+
+const workbook = SimpleSpreadsheetWriter.toMemory({ driver: xlsxDriver() })
+await workbook.addRow({ name: 'Ada' })
+await workbook.close()
+const xlsxImporter = defineImporter({ formats: ['xlsx'], columns: { name: { required: true } } })
+const xlsxPreview = await xlsxImporter.preview(workbook.toBuffer(), undefined)
+assert.equal(xlsxPreview.counts.create, 1)
+const eitherPreview = await importer.preview(workbook.toBuffer(), undefined)
+assert.equal(eitherPreview.counts.create, 1)
+const csvOnly = defineImporter({ formats: ['csv'], columns: { name: { required: true } } })
+await assert.rejects(
+  () => csvOnly.preview(workbook.toBuffer(), undefined),
+  errors.E_SPREADSHEET_MALFORMED
+)
+await assert.rejects(
+  () => xlsxImporter.preview(Buffer.from('name\\nAda\\n'), undefined),
+  errors.E_SPREADSHEET_MALFORMED
+)
 
 let subpathBlocked = false
 try {

@@ -1,9 +1,24 @@
 # Simple Spreadsheet architecture decisions
 
-- **Zero runtime dependencies in v0.1.** RFC 4180 CSV reading, writing and dry-run importing need
-  no third-party runtime dependencies. Spreadsheet formats such as `.xlsx` are deferred to a
-  separate optional driver in v0.2 once the streaming contract is battle-tested in production; no
-  premature driver interface is locked into v0.1.
+- **Zero runtime dependencies.** CSV and `.xlsx` are both read and written with Node.js built-ins.
+  The `.xlsx` code covers tabular data only (values, sheet names and date formats), which keeps every
+  limit on decompression and XML under this package's control instead of behind a third-party parser.
+- **Formats are drivers.** `TabularFormatDriver` is the only thing the reader, writer and importer know
+  about a file format. CSV is the default driver; `xlsxDriver()` lives in the `./xlsx` entry point, so
+  CSV-only applications never load it. File extensions are ignored.
+- **Importers recognise the format; readers and writers are told it.** People upload either format to the
+  same form, so an importer accepts both unless `formats` says otherwise. It decides from the first four
+  bytes, which no text file shares with a workbook, and imports the `.xlsx` code when the first workbook
+  arrives. A reader or writer belongs to code that already knows the format, so it takes a `driver`.
+- **Workbooks are buffered compressed, streamed decompressed.** A ZIP directory is at the end of the
+  file, so up to `maxBytes` of compressed input is held in memory. Entries are decompressed in small
+  chunks and limited by the bytes they really produce. The sizes an archive declares are only used to
+  refuse it sooner.
+- **Formula cells keep both sides.** A driver returns the formula text as the cell and its stored result
+  beside it. `'reject'` and `'escape'` act on the formula, as they do for CSV; `'allow'` returns the
+  stored result. Nothing is ever evaluated.
+- **Dates are text.** Date cells become ISO-8601 strings, because Excel dates have no time zone. Elapsed
+  times (`[h]:mm`) and serials that are not real dates, such as Excel's 29 February 1900, stay numbers.
 - **Pull-driven HTTP download streaming.** AdonisJS 7 `response.stream(readable)` begins consuming
   the readable stream after the controller returns. `SimpleSpreadsheetWriter.streamDownload()` uses
   `Readable.from(asyncGenerator)` so rows are generated on demand with socket backpressure and

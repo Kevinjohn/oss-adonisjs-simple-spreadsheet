@@ -21,7 +21,7 @@ export default defineConfig({
     starlight({
       title: 'Simple Spreadsheet for AdonisJS',
       description:
-        'Streaming, bounded, formula-safe CSV reader, writer and dry-run importer for AdonisJS 7',
+        'Streaming, bounded, formula-safe CSV and .xlsx reader, writer and dry-run importer for AdonisJS 7',
       locales: { root: { label: 'English', lang: 'en-GB' } },
       social: [{ icon: 'github', label: 'GitHub', href: repository }],
       editLink: { baseUrl: repository + '/edit/main/docs/' },

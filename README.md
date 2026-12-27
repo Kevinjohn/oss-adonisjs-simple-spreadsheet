@@ -7,17 +7,18 @@
 
 > Pre-release (`0.1.1`). Installed from GitHub releases; not published to npm.
 
-Streaming, bounded, formula-safe CSV reading, writing and dry-run importing for AdonisJS 7
+Streaming, bounded, formula-safe CSV and `.xlsx` reading, writing and dry-run importing for AdonisJS 7
 applications (inspired by Laravel's `spatie/simple-excel` and `maatwebsite/excel`):
 
 - Lazy RFC 4180 streaming reader (`SimpleSpreadsheetReader`) with strict byte, row and column bounds
 - Pull-driven HTTP download streaming (`SimpleSpreadsheetWriter.streamDownload`) that never deadlocks on large exports
 - OWASP CSV formula-injection protection on both read and write (`reject`, `escape`, `allow`)
+- `.xlsx` support with zip-bomb, XML and sheet limits, loaded only when it is used
 - Declarative dry-run `preview()` and pre-validated `apply()` importer (`defineImporter` / `CsvImporter`)
 
 ## Why use it
 
-- **Zero runtime dependencies for CSV.** Strict RFC 4180 parser and writer with fatal UTF-8 decoding,
+- **Zero runtime dependencies.** Strict RFC 4180 parser and writer with fatal UTF-8 decoding,
   BOM handling, chunk-boundary safety, and null-prototype row records.
 - **No controller stream deadlocks.** `SimpleSpreadsheetWriter.streamDownload` yields a pull-driven
   `Readable` stream backed by an async generator, honouring HTTP socket backpressure and cleaning up
@@ -78,6 +79,30 @@ export default class ExportsController {
 `streamDownload` sets `Content-Type: text/csv; charset=utf-8`, sanitized `Content-Disposition`,
 `X-Content-Type-Options: nosniff` and `Cache-Control: no-store`.
 
+## Excel workbooks
+
+Importers accept CSV and `.xlsx` files, recognised by content; `formats: ['csv']` restricts them. For the
+reader and writer, pass `xlsxDriver()`. Available from the first release after 0.1.1:
+
+```ts
+import {
+  SimpleSpreadsheetReader,
+  SimpleSpreadsheetWriter,
+} from '@kevinjohn/adonisjs-simple-spreadsheet'
+import { xlsxDriver } from '@kevinjohn/adonisjs-simple-spreadsheet/xlsx'
+
+const reader = SimpleSpreadsheetReader.fromFile('/path/to/clients.xlsx', { driver: xlsxDriver() })
+  .fromSheetName('Clients')
+  .formulaHandling('reject')
+
+SimpleSpreadsheetWriter.streamDownload(response, 'clients.xlsx', streamClientsFromDatabase(), {
+  driver: xlsxDriver(),
+  sheetName: 'Clients',
+})
+```
+
+The [`.xlsx` guide](docs/guide/xlsx.md) covers uploads, dates, formulas and limits.
+
 ## Declarative dry-run importer
 
 ```ts
@@ -117,15 +142,15 @@ const result = await clientsImporter.apply(csvSource, existingEmails, async (row
 
 Import typed exceptions individually or through the `errors` namespace:
 
-| Export alias                   | Status | When raised                                                                                       |
-| ------------------------------ | ------ | ------------------------------------------------------------------------------------------------- |
-| `E_SPREADSHEET_TOO_LARGE`      | `413`  | Input exceeds `maxBytes`, `maxRows` or `maxColumns`                                               |
-| `E_SPREADSHEET_MALFORMED`      | `400`  | Malformed quotes, invalid UTF-8, or ragged rows with unexpected extra cells                       |
-| `E_SPREADSHEET_HEADERS`        | `400`  | Missing header row, duplicate/colliding headers, missing required column, or zero matched columns |
-| `E_SPREADSHEET_FORMULA`        | `400`  | Cell or header begins with a formula trigger under `'reject'` handling                            |
-| `E_SPREADSHEET_ROW_VALIDATION` | `400`  | Thrown inside custom `validateRow` to record a row-level validation error                         |
-| `E_SPREADSHEET_VALIDATION`     | `400`  | `importer.apply()` called when one or more rows failed validation (includes `.preview`)           |
-| `E_SPREADSHEET_WRITER_STATE`   | `500`  | Writer lifecycle misuse (writing after `close()`, concurrent writes, or `addHeader()` after rows) |
+| Export alias                   | Status | When raised                                                                                                                 |
+| ------------------------------ | ------ | --------------------------------------------------------------------------------------------------------------------------- |
+| `E_SPREADSHEET_TOO_LARGE`      | `413`  | Input exceeds a configured limit, or a written cell or row exceeds what Excel accepts                                       |
+| `E_SPREADSHEET_MALFORMED`      | `400`  | Malformed quotes, invalid UTF-8, ragged rows with unexpected extra cells, or a file that is not a readable `.xlsx` workbook |
+| `E_SPREADSHEET_HEADERS`        | `400`  | Missing header row, duplicate/colliding headers, missing required column, or zero matched columns                           |
+| `E_SPREADSHEET_FORMULA`        | `400`  | Cell or header begins with a formula trigger under `'reject'` handling                                                      |
+| `E_SPREADSHEET_ROW_VALIDATION` | `400`  | Thrown inside custom `validateRow` to record a row-level validation error                                                   |
+| `E_SPREADSHEET_VALIDATION`     | `400`  | `importer.apply()` called when one or more rows failed validation (includes `.preview`)                                     |
+| `E_SPREADSHEET_WRITER_STATE`   | `500`  | Writer lifecycle misuse (writing after `close()`, concurrent writes, or `addHeader()` after rows)                           |
 
 Invalid developer configuration (for example multi-character delimiters, negative limits, or
 colliding column aliases) throws `InvalidArgumentsException` from `@adonisjs/core/exceptions`.
@@ -141,7 +166,7 @@ colliding column aliases) throws `InvalidArgumentsException` from `@adonisjs/cor
 
 - [Searchable documentation](https://kevinjohn.github.io/oss-adonisjs-simple-spreadsheet/) and [documentation on GitHub](docs/README.md) cover streaming reads, pull-driven downloads, dry-run importers and the generated API reference.
 - **User stories**: [user-stories/README.md](user-stories/README.md) — source-reviewed contracts for reading, writing and importing.
-- **Design decisions**: [DECISIONS.md](DECISIONS.md) — streaming semantics, formula protection and v0.2 `.xlsx` boundary.
+- **Design decisions**: [DECISIONS.md](DECISIONS.md) — streaming semantics, formula protection and `.xlsx` support.
 - **Project files**: [CHANGELOG.md](CHANGELOG.md), [CONTRIBUTING.md](.github/CONTRIBUTING.md), [SECURITY.md](.github/SECURITY.md).
 
 ## License

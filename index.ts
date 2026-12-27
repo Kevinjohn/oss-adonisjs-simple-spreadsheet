@@ -4,7 +4,8 @@
  * @module simple-spreadsheet
  */
 export { SimpleSpreadsheetReader, normalizeHeader } from './src/reader.ts'
-export { SimpleSpreadsheetWriter, formatCsvCell, formatCsvRow } from './src/csv_writer.ts'
+export { SimpleSpreadsheetWriter } from './src/csv_writer.ts'
+export { formatCsvCell, formatCsvRow } from './src/csv_driver.ts'
 export {
   DEFAULT_MAX_BYTES,
   DEFAULT_MAX_COLUMNS,
@@ -50,12 +51,18 @@ export type {
   ImporterApplyResult,
   ImporterBaseOptions,
   ImporterDefinition,
+  ImporterFormat,
   ImporterPreview,
   ImporterPreviewRow,
   ImporterRowOutcome,
   MappedHeaders,
   MultipartFileLike,
   RawCsvRecord,
+  RawTabularRecord,
   SpreadsheetLimits,
+  TabularEncoder,
+  TabularFormatDriver,
+  TabularReadOptions,
+  TabularRowContext,
   VineValidatorLike,
 } from './src/types.ts'
