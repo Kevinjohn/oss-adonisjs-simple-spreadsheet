@@ -1,7 +1,7 @@
 {
   "name": "@kevinjohn/adonisjs-simple-spreadsheet",
   "description": "Streaming, bounded, formula-safe CSV and .xlsx reader, writer and dry-run importer for AdonisJS 7 (inspired by spatie/simple-excel)",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "engines": {
     "node": ">=24.11.1"
   },

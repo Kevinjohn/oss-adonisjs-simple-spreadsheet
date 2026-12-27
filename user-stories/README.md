@@ -1,6 +1,6 @@
 # User story catalogue
 
-Reviewed source: `main` (package v0.2.0).
+Reviewed source: `main` (package v0.2.1).
 
 ## Index
 
