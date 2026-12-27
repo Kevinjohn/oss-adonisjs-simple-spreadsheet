@@ -10,11 +10,19 @@ import {
   type FormulaHandling,
   type ImporterPreview,
   type MappedHeaders,
+  type SpreadsheetCellStyle,
+  type SpreadsheetRowWriteOptions,
+  type SpreadsheetSheetOptions,
+  type TabularEncoderOptions,
   type XlsxTemplateFile,
 } from '../index.ts'
 import type {
   FormulaHandling as SubpathFormulaHandling,
   MappedHeaders as SubpathMappedHeaders,
+  SpreadsheetCellStyle as SubpathSpreadsheetCellStyle,
+  SpreadsheetRowWriteOptions as SubpathSpreadsheetRowWriteOptions,
+  SpreadsheetSheetOptions as SubpathSpreadsheetSheetOptions,
+  TabularEncoderOptions as SubpathTabularEncoderOptions,
   XlsxTemplateFile as SubpathXlsxTemplateFile,
 } from '../src/types.ts'
 
@@ -23,6 +31,10 @@ test.group('public types', () => {
     expectTypeOf<FormulaHandling>().toEqualTypeOf<SubpathFormulaHandling>()
     expectTypeOf<MappedHeaders<'name'>>().toEqualTypeOf<SubpathMappedHeaders<'name'>>()
     expectTypeOf<XlsxTemplateFile>().toEqualTypeOf<SubpathXlsxTemplateFile>()
+    expectTypeOf<SpreadsheetCellStyle>().toEqualTypeOf<SubpathSpreadsheetCellStyle>()
+    expectTypeOf<SpreadsheetSheetOptions>().toEqualTypeOf<SubpathSpreadsheetSheetOptions>()
+    expectTypeOf<SpreadsheetRowWriteOptions>().toEqualTypeOf<SubpathSpreadsheetRowWriteOptions>()
+    expectTypeOf<TabularEncoderOptions>().toEqualTypeOf<SubpathTabularEncoderOptions>()
     const reader = SimpleSpreadsheetReader.fromString('a\n1\n', {
       encoding: 'utf-8',
       preserveEmptyRows: true,
@@ -60,6 +72,17 @@ test.group('public types', () => {
     const writer = SimpleSpreadsheetWriter.toMemory().noHeaderRow()
     expectTypeOf(writer.toBuffer).returns.toEqualTypeOf<Buffer>()
     expectTypeOf(writer[Symbol.asyncDispose]).returns.toEqualTypeOf<Promise<void>>()
+    expectTypeOf(writer.setHeaderStyle).returns.toEqualTypeOf<SimpleSpreadsheetWriter>()
+    expectTypeOf(writer.addRow).parameters.toEqualTypeOf<
+      [
+        (
+          | readonly (string | number | boolean | Date | null | undefined)[]
+          | Record<string, string | number | boolean | Date | null | undefined>
+        ),
+        SpreadsheetRowWriteOptions?,
+      ]
+    >()
+    expectTypeOf(writer.addNewSheet).parameters.toEqualTypeOf<[string, SpreadsheetSheetOptions?]>()
     expectTypeOf(
       SimpleSpreadsheetWriter.toReadable([], { noHeaderRow: true })
     ).toMatchTypeOf<NodeJS.ReadableStream>()

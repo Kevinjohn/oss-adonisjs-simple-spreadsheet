@@ -32,6 +32,9 @@ UTF-8). Call `.preserveEmptyRows()` to keep blank lines in CSV files and empty o
 `.xlsx` sheets; preserved empty rows map every header to `''` and count toward `limits.maxRows`.
 
 Use `getOriginalHeaders()` to inspect the file's headers even when `useHeaders()` is configured.
+`SimpleSpreadsheetWriter` accepts `string`, `number`, `boolean`, `Date`, `null`, and `undefined`
+cell values (formatting `Date` values as UTC ISO-8601 in CSV, or native date serials in `.xlsx`,
+and rejecting invalid `Date` instances with `InvalidArgumentsException`).
 On writers, call `noHeaderRow()` (or pass `{ noHeaderRow: true }` to `toReadable()` /
 `streamDownload()`) to omit header lines while keeping keyed column order, and use `await using`
 with `SimpleSpreadsheetWriter` to finalise files automatically via `Symbol.asyncDispose`.

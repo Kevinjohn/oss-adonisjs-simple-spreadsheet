@@ -11,6 +11,9 @@ import type {
   CsvStreamOptions,
   CsvWriterOptions,
   HttpResponseLike,
+  SpreadsheetCellStyle,
+  SpreadsheetRowWriteOptions,
+  SpreadsheetSheetOptions,
   TabularEncoder,
 } from './types.ts'
 
@@ -52,9 +55,22 @@ function createEncoder(options: CsvWriterOptions): TabularEncoder {
     lineEnding,
     formulaHandling,
     sheetName: options.sheetName ?? 'Sheet1',
+    columnWidths: options.columnWidths,
+    freezeHeaderRow: options.freezeHeaderRow,
+    headerStyle: options.headerStyle,
   })
   if (options.sheetName !== undefined && !encoder.addSheet) {
     throw new InvalidArgumentsException('Invalid sheetName: this format has no sheets.')
+  }
+  if (
+    (options.columnWidths !== undefined ||
+      options.freezeHeaderRow !== undefined ||
+      options.headerStyle !== undefined) &&
+    !encoder.supportsStyling
+  ) {
+    throw new InvalidArgumentsException(
+      'Invalid style or sheet layout option: this format does not support columnWidths, freezeHeaderRow, or headerStyle.'
+    )
   }
   return encoder
 }
@@ -70,19 +86,23 @@ async function* generateChunks(
   encoder: TabularEncoder,
   explicitHeaders: readonly string[] | undefined,
   noHeaderRow: boolean,
+  headerStyle: SpreadsheetCellStyle | undefined,
   isCancelled: () => boolean
 ): AsyncGenerator<string | Uint8Array> {
   let headers: string[] | null = explicitHeaders ? [...explicitHeaders] : null
   let rowNumber = 0
 
   // Encoders may hold rows back to compress them together; skip their empty chunks.
-  function* encode(cells: readonly CsvCellInput[]): Generator<string | Uint8Array> {
+  function* encode(
+    cells: readonly CsvCellInput[],
+    style?: SpreadsheetCellStyle
+  ): Generator<string | Uint8Array> {
     rowNumber += 1
-    const chunk = encoder.writeRow(cells, { rowNumber, columns: headers ?? undefined })
+    const chunk = encoder.writeRow(cells, { rowNumber, columns: headers ?? undefined, style })
     if (chunk.length > 0) yield chunk
   }
 
-  if (headers && !noHeaderRow) yield* encode(headers)
+  if (headers && !noHeaderRow) yield* encode(headers, headerStyle)
 
   for await (const row of rows) {
     // Rows an encoder holds back yield nothing, so a consumer that has gone would go unnoticed.
@@ -95,7 +115,7 @@ async function* generateChunks(
     const record = row as Record<string, CsvCellInput>
     if (!headers) {
       headers = Object.keys(record)
-      if (!noHeaderRow) yield* encode(headers)
+      if (!noHeaderRow) yield* encode(headers, headerStyle)
     }
     yield* encode(headers.map((key) => (Object.hasOwn(record, key) ? record[key] : undefined)))
   }
@@ -124,6 +144,7 @@ export class SimpleSpreadsheetWriter {
   #chunks: Array<string | Uint8Array>
   #encoder: TabularEncoder
   #headers: string[] | null = null
+  #headerStyle: SpreadsheetCellStyle | undefined
   #noHeaderRow = false
   #sheetLines = 0
   #rowCount = 0
@@ -139,10 +160,15 @@ export class SimpleSpreadsheetWriter {
     reject: (error: Error) => void
   } | null = null
 
-  private constructor(sink: Writable | null, encoder: TabularEncoder) {
+  private constructor(
+    sink: Writable | null,
+    encoder: TabularEncoder,
+    headerStyle?: SpreadsheetCellStyle
+  ) {
     this.#sink = sink
     this.#chunks = []
     this.#encoder = encoder
+    this.#headerStyle = headerStyle
     if (sink) {
       sink.on('error', this.#onSinkError)
       sink.on('close', this.#onSinkClose)
@@ -193,7 +219,7 @@ export class SimpleSpreadsheetWriter {
    * ```
    */
   static toMemory(options: CsvWriterOptions = {}): SimpleSpreadsheetWriter {
-    return new SimpleSpreadsheetWriter(null, createEncoder(options))
+    return new SimpleSpreadsheetWriter(null, createEncoder(options), options.headerStyle)
   }
 
   /**
@@ -210,7 +236,11 @@ export class SimpleSpreadsheetWriter {
     }
     // Validates the options before the file is created or truncated.
     const encoder = createEncoder(options)
-    return new SimpleSpreadsheetWriter(createWriteStream(filePath, { encoding: 'utf8' }), encoder)
+    return new SimpleSpreadsheetWriter(
+      createWriteStream(filePath, { encoding: 'utf8' }),
+      encoder,
+      options.headerStyle
+    )
   }
 
   /**
@@ -222,7 +252,7 @@ export class SimpleSpreadsheetWriter {
    * ```
    */
   static toWritable(writable: Writable, options: CsvWriterOptions = {}): SimpleSpreadsheetWriter {
-    return new SimpleSpreadsheetWriter(writable, createEncoder(options))
+    return new SimpleSpreadsheetWriter(writable, createEncoder(options), options.headerStyle)
   }
 
   /**
@@ -249,6 +279,7 @@ export class SimpleSpreadsheetWriter {
         createEncoder(options),
         options.headers,
         options.noHeaderRow ?? false,
+        options.headerStyle,
         () => stream.destroyed
       )
     )
@@ -370,20 +401,68 @@ export class SimpleSpreadsheetWriter {
     }
   }
 
-  #encodeLine(cells: readonly CsvCellInput[]): string | Uint8Array {
+  #encodeLine(cells: readonly CsvCellInput[], style?: SpreadsheetCellStyle): string | Uint8Array {
     const chunk = this.#encoder.writeRow(cells, {
       rowNumber: this.#sheetLines + 1,
       columns: this.#headers ?? undefined,
+      style,
     })
     this.#sheetLines += 1
     return chunk
   }
 
   #encodeHeader(headers: readonly string[]): string | Uint8Array {
-    const chunk = this.#encoder.writeRow(headers, { rowNumber: 1, columns: headers })
+    const chunk = this.#encoder.writeRow(headers, {
+      rowNumber: 1,
+      columns: headers,
+      style: this.#headerStyle,
+    })
     this.#headers = [...headers]
     this.#sheetLines = 1
     return chunk
+  }
+
+  #assertRowStyleSupported(options?: SpreadsheetRowWriteOptions): SpreadsheetCellStyle | undefined {
+    const style = options?.style
+    if (style === undefined) return undefined
+    if (!this.#encoder.supportsStyling) {
+      throw new InvalidArgumentsException(
+        'Cannot apply row style: this format does not support styling.'
+      )
+    }
+    this.#encoder.validateStyle?.(style)
+    return style
+  }
+
+  /**
+   * Sets the declarative style applied to the current sheet's header row (`.xlsx` only).
+   * Throws `InvalidArgumentsException` on formats without styling support (such as CSV) and
+   * `E_SPREADSHEET_WRITER_STATE` after any header or data row has been written or after `close()`.
+   *
+   * @example
+   * ```ts
+   * writer.setHeaderStyle({ bold: true, backgroundColor: '#1E293B', fontColor: '#FFFFFF' })
+   * ```
+   */
+  setHeaderStyle(style: SpreadsheetCellStyle): this {
+    if (!this.#encoder.supportsStyling) {
+      throw new InvalidArgumentsException(
+        'Cannot set header style: this format does not support styling.'
+      )
+    }
+    if (this.#closed) {
+      throw new E_SPREADSHEET_WRITER_STATE(
+        'Cannot call setHeaderStyle() on a closed SimpleSpreadsheetWriter.'
+      )
+    }
+    if (this.#writing || this.#headers !== null || this.#sheetLines > 0) {
+      throw new E_SPREADSHEET_WRITER_STATE(
+        'Cannot call setHeaderStyle() after a header or data row has already been written.'
+      )
+    }
+    this.#encoder.validateStyle?.(style)
+    this.#headerStyle = style
+    return this
   }
 
   /**
@@ -439,9 +518,13 @@ export class SimpleSpreadsheetWriter {
    * await writer.addRow({ name: 'Ada', email: 'ada@example.com' })
    * ```
    */
-  async addRow(row: readonly CsvCellInput[] | Record<string, CsvCellInput>): Promise<this> {
+  async addRow(
+    row: readonly CsvCellInput[] | Record<string, CsvCellInput>,
+    options?: SpreadsheetRowWriteOptions
+  ): Promise<this> {
+    const style = this.#assertRowStyleSupported(options)
     if (Array.isArray(row)) {
-      await this.#emit(() => this.#encodeLine(row))
+      await this.#emit(() => this.#encodeLine(row, style))
       this.#rowCount += 1
       return this
     }
@@ -449,7 +532,8 @@ export class SimpleSpreadsheetWriter {
     const record = row as Record<string, CsvCellInput>
     const encodeRecord = () =>
       this.#encodeLine(
-        this.#headers!.map((key) => (Object.hasOwn(record, key) ? record[key] : undefined))
+        this.#headers!.map((key) => (Object.hasOwn(record, key) ? record[key] : undefined)),
+        style
       )
     if (this.#headers) {
       await this.#emit(encodeRecord)
@@ -458,7 +542,7 @@ export class SimpleSpreadsheetWriter {
         const keys = Object.keys(record)
         const chunk = this.#encoder.writeRow(
           keys.map((key) => (Object.hasOwn(record, key) ? record[key] : undefined)),
-          { rowNumber: this.#sheetLines + 1, columns: keys }
+          { rowNumber: this.#sheetLines + 1, columns: keys, style }
         )
         this.#headers = keys
         this.#sheetLines += 1
@@ -483,32 +567,47 @@ export class SimpleSpreadsheetWriter {
   async addRows(
     rows:
       | Iterable<readonly CsvCellInput[] | Record<string, CsvCellInput>>
-      | AsyncIterable<readonly CsvCellInput[] | Record<string, CsvCellInput>>
+      | AsyncIterable<readonly CsvCellInput[] | Record<string, CsvCellInput>>,
+    options?: SpreadsheetRowWriteOptions
   ): Promise<this> {
+    this.#assertRowStyleSupported(options)
     for await (const row of rows) {
-      await this.addRow(row)
+      await this.addRow(row, options)
     }
     return this
   }
 
   /**
    * Ends the current sheet and starts another, for formats that have sheets. The new sheet starts
-   * without a header row; `getNumberOfRows()` keeps counting across sheets.
+   * without a header row and may specify its own `columnWidths`, `freezeHeaderRow`, and
+   * `headerStyle`; `getNumberOfRows()` keeps counting across sheets.
    *
    * @example
    * ```ts
-   * await writer.addNewSheet('Contacts')
+   * await writer.addNewSheet('Contacts', { freezeHeaderRow: true, columnWidths: [24, 32] })
    * ```
    */
-  async addNewSheet(name: string): Promise<this> {
+  async addNewSheet(name: string, options?: SpreadsheetSheetOptions): Promise<this> {
     const encoder = this.#encoder
     if (!encoder.addSheet) {
       throw new InvalidArgumentsException('Cannot add a sheet: this format has no sheets.')
     }
+    if (
+      options !== undefined &&
+      (options.columnWidths !== undefined ||
+        options.freezeHeaderRow !== undefined ||
+        options.headerStyle !== undefined) &&
+      !encoder.supportsStyling
+    ) {
+      throw new InvalidArgumentsException(
+        'Invalid style or sheet layout option: this format does not support columnWidths, freezeHeaderRow, or headerStyle.'
+      )
+    }
     await this.#emit(() => {
-      const chunk = encoder.addSheet!(name)
+      const chunk = encoder.addSheet!(name, options)
       this.#headers = null
       this.#sheetLines = 0
+      this.#headerStyle = options?.headerStyle
       return chunk
     })
     return this

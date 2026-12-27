@@ -1,3 +1,4 @@
+import { InvalidArgumentsException } from '@adonisjs/core/exceptions'
 import { assertValidDelimiter, parseCsvChunks } from './csv_parser.ts'
 import { applyFormulaHandling, assertValidFormulaHandling } from './formula_protection.ts'
 import { normalizeCsvSource, openCsvSourceChunks } from './source.ts'
@@ -26,7 +27,17 @@ export function formatCsvCell(
   const formulaHandling = options.formulaHandling ?? 'escape'
   assertValidFormulaHandling(formulaHandling)
 
-  const raw = value === null || value === undefined ? '' : String(value)
+  let raw: string
+  if (value === null || value === undefined) {
+    raw = ''
+  } else if (value instanceof Date) {
+    if (Number.isNaN(value.getTime())) {
+      throw new InvalidArgumentsException('Invalid Date cell value: expected a valid Date.')
+    }
+    raw = value.toISOString()
+  } else {
+    raw = String(value)
+  }
   const safe = applyFormulaHandling(raw, formulaHandling, {
     rowNumber: options.rowNumber ?? 0,
     column: options.column ?? 'cell',

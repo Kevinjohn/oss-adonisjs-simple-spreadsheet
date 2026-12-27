@@ -55,3 +55,12 @@
   worksheets count toward `limits.maxRows` as each row is emitted, so large sparse jumps (such as
   `<row r="1048576">`) fail immediately with `E_SPREADSHEET_TOO_LARGE` instead of allocating
   unbounded empty records.
+- **Native `Date` writes and bounded `xl/styles.xml`.** Valid `Date` cells serialise as UTC
+  ISO-8601 in CSV and Excel 1900-calendar date serials (`yyyy-mm-dd` or `yyyy-mm-dd hh:mm:ss`) in
+  `.xlsx` so writing and reading back round-trips cleanly. Invalid `Date` values (and dates outside
+  Excel's `1900-01-01..9999-12-31` range for `.xlsx`) throw `InvalidArgumentsException`.
+  `xl/styles.xml` is emitted lazily only when dates or styles are used, includes Excel's required
+  `none` and `gray125` base fills, deduplicates identical formats, and caps distinct `<cellXfs>`
+  entries at `1,024` (`E_SPREADSHEET_TOO_LARGE`) to prevent unbounded style memory growth. Style
+  and sheet-layout options are rejected with `InvalidArgumentsException` on CSV writers, matching
+  `sheetName`.

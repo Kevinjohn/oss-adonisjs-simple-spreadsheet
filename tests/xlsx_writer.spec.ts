@@ -372,4 +372,269 @@ test.group('xlsx writer', () => {
       ['Ada']
     )
   })
+
+  test('writes native Date cells as Excel serials with ISO round-trip and rejects invalid or out-of-range dates', async ({
+    assert,
+  }) => {
+    const writer = toMemory()
+    await writer.addHeader(['label', 'value'])
+    await writer.addRow(['leap', new Date('2024-02-29T00:00:00.000Z')])
+    await writer.addRow(['timestamp', new Date('2024-02-29T13:45:00.000Z')])
+    await writer.addRow(['first', new Date('1900-01-01T00:00:00.000Z')])
+    await writer.addRow(['pre-bug', new Date('1900-02-28T00:00:00.000Z')])
+    await writer.addRow(['post-bug', new Date('1900-03-01T00:00:00.000Z')])
+    await writer.addRow(['last', new Date('9999-12-31T00:00:00.000Z')])
+
+    // Invalid and out-of-range dates throw InvalidArgumentsException without corrupting the workbook.
+    await assert.rejects(
+      () => writer.addRow(['bad', new Date('not-a-date')]),
+      InvalidArgumentsException
+    )
+    await assert.rejects(
+      () => writer.addRow(['too-early', new Date('1899-12-31T00:00:00.000Z')]),
+      InvalidArgumentsException
+    )
+    await assert.rejects(
+      () => writer.addRow(['too-late', new Date(Date.UTC(10_000, 0, 1))]),
+      InvalidArgumentsException
+    )
+    await writer.close()
+
+    const bytes = writer.toBuffer()
+    const rows = await open(bytes).toArray()
+    assert.deepEqual(
+      rows.map((r) => [r.data.label, r.data.value]),
+      [
+        ['leap', '2024-02-29'],
+        ['timestamp', '2024-02-29T13:45:00'],
+        ['first', '1900-01-01'],
+        ['pre-bug', '1900-02-28'],
+        ['post-bug', '1900-03-01'],
+        ['last', '9999-12-31'],
+      ]
+    )
+
+    const sheetXml = await part(bytes, 'xl/worksheets/sheet1.xml')
+    assert.include(sheetXml, '<c r="B4" s="1"><v>1</v></c>')
+    assert.include(sheetXml, '<c r="B5" s="1"><v>59</v></c>')
+    assert.include(sheetXml, '<c r="B6" s="1"><v>61</v></c>')
+    const stylesXml = await part(bytes, 'xl/styles.xml')
+    assert.include(stylesXml, 'formatCode="yyyy-mm-dd"')
+    assert.include(stylesXml, 'formatCode="yyyy-mm-dd hh:mm:ss"')
+  })
+
+  test('omits xl/styles.xml when unstyled and emits ECMA-376 styles, column widths and freeze panes when configured', async ({
+    assert,
+  }) => {
+    // Plain unstyled workbook (even with empty {} style) omits xl/styles.xml completely.
+    const plain = toMemory({ headerStyle: {} })
+    await plain.addHeader(['name'])
+    await plain.addRow(['Ada'], { style: {} })
+    await plain.close()
+    const plainArchive = new ZipArchive(plain.toBuffer(), resolveSpreadsheetLimits())
+    assert.isFalse(plainArchive.has('xl/styles.xml'))
+    assert.notInclude(await part(plain.toBuffer(), '[Content_Types].xml'), 'styles.xml')
+
+    // Full styled multi-sheet workbook with freeze panes, column widths (array & map), dates, and row styles.
+    const writer = toMemory({
+      sheetName: 'Orders',
+      freezeHeaderRow: true,
+      columnWidths: [24, undefined, 18],
+    }).setHeaderStyle({
+      bold: true,
+      italic: true,
+      fontColor: '#ffffff',
+      backgroundColor: '1E293B',
+      align: 'center',
+      wrapText: true,
+    })
+
+    await writer.addHeader(['customer', 'amount', 'ordered_at', 'notes'])
+    await writer.addRows(
+      [
+        ['Ada', 1234.5, new Date('2024-02-29T00:00:00.000Z'), null],
+        ['Grace', 99.95, new Date('2024-02-29T13:45:00.000Z'), 'VIP'],
+      ],
+      {
+        style: {
+          backgroundColor: '#F8FAFC',
+          align: 'right',
+        },
+      }
+    )
+    // Explicit custom numFmt on a styled number row and boolean cell.
+    await writer.addRow(['Total', 1334.45, true, 'done'], {
+      style: { bold: true, numFmt: '#,##0.00' },
+    })
+
+    // Second sheet with 1-based columnWidths map, no freeze pane, and its own headerStyle.
+    await writer.addNewSheet('Summary', {
+      columnWidths: { 3: 15, 1: 30 },
+      freezeHeaderRow: false,
+      headerStyle: { bold: true, fontColor: '#0F172A' },
+    })
+    await writer.addRow({ metric: 'Count', value: 2, active: true })
+    await writer.close()
+
+    const bytes = writer.toBuffer()
+    const sheet1 = await part(bytes, 'xl/worksheets/sheet1.xml')
+    const sheet2 = await part(bytes, 'xl/worksheets/sheet2.xml')
+    const stylesXml = await part(bytes, 'xl/styles.xml')
+    const relsXml = await part(bytes, 'xl/_rels/workbook.xml.rels')
+    const contentTypesXml = await part(bytes, '[Content_Types].xml')
+
+    // ECMA-376 worksheet element order: <sheetViews> -> <cols> -> <sheetData>.
+    const viewsIndex = sheet1.indexOf('<sheetViews>')
+    const colsIndex = sheet1.indexOf('<cols>')
+    const dataIndex = sheet1.indexOf('<sheetData>')
+    assert.isAbove(viewsIndex, 0)
+    assert.isAbove(colsIndex, viewsIndex)
+    assert.isAbove(dataIndex, colsIndex)
+    assert.include(
+      sheet1,
+      '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>'
+    )
+    assert.include(
+      sheet1,
+      '<cols><col min="1" max="1" width="24" customWidth="1"/><col min="3" max="3" width="18" customWidth="1"/></cols>'
+    )
+    // Sheet 2 sorts 1-based columnWidths ascending and omits <sheetViews>.
+    assert.notInclude(sheet2, '<sheetViews>')
+    assert.include(
+      sheet2,
+      '<cols><col min="1" max="1" width="30" customWidth="1"/><col min="3" max="3" width="15" customWidth="1"/></cols>'
+    )
+
+    // OOXML styles invariants: required none & gray125 fills at indices 0 and 1, ARGB colors, XML relationships.
+    assert.include(
+      stylesXml,
+      '<fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>'
+    )
+    assert.include(stylesXml, '<color rgb="FFFFFFFF"/>')
+    assert.include(stylesXml, '<fgColor rgb="FF1E293B"/>')
+    assert.include(stylesXml, '<fgColor rgb="FFF8FAFC"/>')
+    assert.include(stylesXml, 'formatCode="#,##0.00"')
+    assert.include(stylesXml, 'horizontal="center" wrapText="1"')
+    assert.include(relsXml, 'Target="styles.xml"')
+    assert.include(contentTypesXml, 'PartName="/xl/styles.xml"')
+
+    // Styled Date cells and empty cells round-trip cleanly through SimpleSpreadsheetReader!
+    const sheet1Rows = await open(bytes).fromSheetName('Orders').toArray()
+    assert.equal(sheet1Rows.length, 3)
+    assert.equal(sheet1Rows[0].data.customer, 'Ada')
+    assert.equal(sheet1Rows[0].data.ordered_at, '2024-02-29')
+    assert.equal(sheet1Rows[0].data.notes, '')
+    assert.equal(sheet1Rows[1].data.ordered_at, '2024-02-29T13:45:00')
+    assert.equal(sheet1Rows[2].data.ordered_at, 'true')
+
+    // toReadable() honours headerStyle, columnWidths, and freezeHeaderRow.
+    const streamed = await buffer(
+      SimpleSpreadsheetWriter.toReadable(
+        [{ name: 'Ada', when: new Date('2024-02-29T00:00:00Z') }],
+        {
+          driver,
+          freezeHeaderRow: true,
+          columnWidths: [20, 20],
+          headerStyle: { bold: true },
+        }
+      )
+    )
+    const streamedSheet = await part(streamed, 'xl/worksheets/sheet1.xml')
+    assert.include(streamedSheet, 'state="frozen"')
+    assert.include(streamedSheet, '<c r="A1" t="inlineStr" s="1">')
+    const streamedRows = await open(streamed).toArray()
+    assert.equal(streamedRows[0].data.when, '2024-02-29')
+  })
+
+  test('deduplicates styles, enforces the style cap and validates style and layout inputs', async ({
+    assert,
+  }) => {
+    // Identical styles across many rows deduplicate to a single <xf> entry.
+    const dedup = toMemory()
+    for (let i = 0; i < 20; i += 1) {
+      await dedup.addRow([i], { style: { bold: true, backgroundColor: '#EEEEEE' } })
+    }
+    await dedup.close()
+    const dedupStyles = await part(dedup.toBuffer(), 'xl/styles.xml')
+    assert.include(dedupStyles, '<cellXfs count="2">')
+
+    // Exceeding the 1,024 distinct style cap throws E_SPREADSHEET_TOO_LARGE without leaking unused entries.
+    const capped = toMemory()
+    for (let i = 0; i < 1_023; i += 1) {
+      const hex = i.toString(16).padStart(6, '0')
+      await capped.addRow([i], { style: { fontColor: hex } })
+    }
+    // Reusing an already-registered style at the cap still succeeds, while a new style is refused atomically.
+    await capped.addRow([9999], { style: { fontColor: '000000' } })
+    await assert.rejects(
+      () => capped.addRow([1024], { style: { fontColor: 'FFFFFF', backgroundColor: '123456' } }),
+      E_SPREADSHEET_TOO_LARGE
+    )
+    await capped.close()
+    const cappedStyles = await part(capped.toBuffer(), 'xl/styles.xml')
+    assert.include(cappedStyles, '<cellXfs count="1024">')
+    assert.include(cappedStyles, '<fonts count="1024">')
+    assert.include(cappedStyles, '<fills count="2">')
+    assert.notInclude(cappedStyles, 'FF123456')
+
+    // Style validation errors.
+    for (const badStyle of [
+      null,
+      [],
+      { bold: 'yes' },
+      { italic: 1 },
+      { wrapText: 'true' },
+      { fontColor: 123 },
+      { fontColor: '#FFF' },
+      { backgroundColor: 'ZZZZZZ' },
+      { align: 'justify' },
+      { numFmt: '' },
+      { numFmt: 'a\0b' },
+      { numFmt: 'a'.repeat(257) },
+    ]) {
+      assert.throws(() => toMemory({ headerStyle: badStyle as never }), InvalidArgumentsException)
+    }
+
+    // Column width & freezeHeaderRow validation errors.
+    for (const badWidths of [
+      null,
+      'wide',
+      [0],
+      [256],
+      [Number.NaN],
+      { 0: 10 },
+      { '-1': 10 },
+      { 16385: 10 },
+      { 1: 0 },
+      { 1: 300 },
+    ]) {
+      assert.throws(() => toMemory({ columnWidths: badWidths as never }), InvalidArgumentsException)
+    }
+    assert.throws(
+      () => toMemory({ columnWidths: Object.assign([], { 16384: 20 }) }),
+      InvalidArgumentsException
+    )
+    assert.throws(() => toMemory({ freezeHeaderRow: 'yes' as never }), InvalidArgumentsException)
+
+    // setHeaderStyle() lifecycle guards.
+    const started = toMemory()
+    await started.addHeader(['a'])
+    assert.throws(() => started.setHeaderStyle({ bold: true }), E_SPREADSHEET_WRITER_STATE)
+    await started.close()
+    assert.throws(() => started.setHeaderStyle({ bold: true }), E_SPREADSHEET_WRITER_STATE)
+
+    // Custom sheet driver without supportsStyling rejects layout options on addNewSheet().
+    const unstyledSheetDriver = {
+      ...csvDriver,
+      createEncoder: () => ({
+        writeRow: () => '',
+        addSheet: () => '',
+      }),
+    }
+    const customSheetWriter = SimpleSpreadsheetWriter.toMemory({ driver: unstyledSheetDriver })
+    await assert.rejects(
+      () => customSheetWriter.addNewSheet('Next', { freezeHeaderRow: true }),
+      InvalidArgumentsException
+    )
+  })
 })

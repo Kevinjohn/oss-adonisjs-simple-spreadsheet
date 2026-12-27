@@ -1,7 +1,13 @@
+import { InvalidArgumentsException } from '@adonisjs/core/exceptions'
+
 /** How a cell's number format presents its number. */
 export type DateKind = 'date' | 'time'
 
 const MS_PER_DAY = 86_400_000
+/** 1900-01-01T00:00:00.000Z, the first day Excel's 1900 calendar supports. */
+const FIRST_TIME = Date.UTC(1900, 0, 1)
+/** 1900-03-01T00:00:00.000Z, where Excel's phantom 1900-02-29 shifts serials by +1. */
+const LEAP_BUG_CUTOFF = Date.UTC(1900, 2, 1)
 /** 9999-12-31, the last day Excel supports. */
 const LAST_TIME = Date.UTC(9999, 11, 31) + MS_PER_DAY - 1
 
@@ -62,4 +68,25 @@ export function formatDateSerial(serial: number, kind: DateKind, date1904: boole
   if (time > LAST_TIME) return null
   const iso = new Date(time).toISOString()
   return total % MS_PER_DAY === 0 ? iso.slice(0, 10) : iso.replace(/(?:\.000)?Z$/, '')
+}
+
+/**
+ * Converts a valid JavaScript `Date` (within Excel's 1900-01-01..9999-12-31 UTC range) into an
+ * Excel 1900-calendar date serial number and reports whether it has a non-midnight UTC time part.
+ */
+export function toExcelDateSerial(date: Date): { serial: number; hasTime: boolean } {
+  const time = date.getTime()
+  if (Number.isNaN(time)) {
+    throw new InvalidArgumentsException('Invalid Date cell value: expected a valid Date.')
+  }
+  if (time < FIRST_TIME || time > LAST_TIME) {
+    throw new InvalidArgumentsException(
+      'Invalid Date cell value: Excel only supports dates between 1900-01-01 and 9999-12-31.'
+    )
+  }
+  // Dates before 1900-03-01 sit before Excel's phantom 29 February 1900 (day 60).
+  const epoch = time < LEAP_BUG_CUTOFF ? Date.UTC(1899, 11, 31) : Date.UTC(1899, 11, 30)
+  const serial = (time - epoch) / MS_PER_DAY
+  const hasTime = ((time % MS_PER_DAY) + MS_PER_DAY) % MS_PER_DAY !== 0
+  return { serial, hasTime }
 }

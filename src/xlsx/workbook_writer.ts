@@ -1,8 +1,18 @@
 import { InvalidArgumentsException } from '@adonisjs/core/exceptions'
 import { E_SPREADSHEET_TOO_LARGE } from '../errors.ts'
 import { applyFormulaHandling } from '../formula_protection.ts'
-import type { CsvCellInput, FormulaHandling, TabularEncoder, TabularRowContext } from '../types.ts'
+import type {
+  CsvCellInput,
+  FormulaHandling,
+  SpreadsheetCellStyle,
+  SpreadsheetSheetOptions,
+  TabularEncoder,
+  TabularEncoderOptions,
+  TabularRowContext,
+} from '../types.ts'
 import { MAX_SHEET_COLUMNS, MAX_SHEET_ROWS, columnName } from './cell_references.ts'
+import { toExcelDateSerial } from './dates.ts'
+import { StyleTable, normalizeCellStyle, normalizeColumnWidths } from './styles.ts'
 import { MAX_CELL_LENGTH } from './workbook_reader.ts'
 import { ZipWriter } from './zip_writer.ts'
 
@@ -59,7 +69,9 @@ function sanitizeSheetName(raw: string): string {
 
 /** Streams one `.xlsx` file. Text is written inline, so no string table is held in memory. */
 export class XlsxEncoder implements TabularEncoder {
+  readonly supportsStyling = true
   readonly #zip = new ZipWriter()
+  readonly #styles = new StyleTable()
   readonly #formulaHandling: FormulaHandling
   readonly #sheetNames: string[] = []
   #rowCount = 0
@@ -67,8 +79,19 @@ export class XlsxEncoder implements TabularEncoder {
   /** Finished bytes waiting to be returned. */
   #output: Buffer[] = []
 
-  constructor(options: { sheetName: string; formulaHandling: FormulaHandling }) {
+  constructor(
+    options: Pick<
+      TabularEncoderOptions,
+      'sheetName' | 'formulaHandling' | 'columnWidths' | 'freezeHeaderRow' | 'headerStyle'
+    >
+  ) {
     this.#formulaHandling = options.formulaHandling
+    const firstSheetName = sanitizeSheetName(options.sheetName)
+    const openingXml = this.#buildWorksheetHeader({
+      columnWidths: options.columnWidths,
+      freezeHeaderRow: options.freezeHeaderRow,
+      headerStyle: options.headerStyle,
+    })
     // First, so tools that identify a file by its first entry recognise an Office document.
     this.#output.push(
       this.#zip.addEntry(
@@ -76,7 +99,37 @@ export class XlsxEncoder implements TabularEncoder {
         `${XML_DECLARATION}<Relationships xmlns="${PACKAGE_NAMESPACE}/relationships"><Relationship Id="rId1" Type="${RELATIONSHIP_NAMESPACE}/officeDocument" Target="xl/workbook.xml"/></Relationships>`
       )
     )
-    this.#startSheet(sanitizeSheetName(options.sheetName))
+    this.#startSheet(firstSheetName, openingXml)
+  }
+
+  validateStyle(style: SpreadsheetCellStyle): void {
+    normalizeCellStyle(style)
+  }
+
+  #buildWorksheetHeader(options?: SpreadsheetSheetOptions): string {
+    if (options?.freezeHeaderRow !== undefined && typeof options.freezeHeaderRow !== 'boolean') {
+      throw new InvalidArgumentsException('Invalid freezeHeaderRow: expected a boolean.')
+    }
+    if (options?.headerStyle !== undefined) {
+      normalizeCellStyle(options.headerStyle)
+    }
+    const widths =
+      options?.columnWidths === undefined ? [] : normalizeColumnWidths(options.columnWidths)
+
+    // ECMA-376 worksheet element order: <sheetViews> -> <cols> -> <sheetData>.
+    const sheetViewsXml = options?.freezeHeaderRow
+      ? '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>'
+      : ''
+    const colsXml =
+      widths.length > 0
+        ? `<cols>${widths
+            .map(
+              ({ column, width }) =>
+                `<col min="${column}" max="${column}" width="${width}" customWidth="1"/>`
+            )
+            .join('')}</cols>`
+        : ''
+    return `${XML_DECLARATION}<worksheet xmlns="${MAIN_NAMESPACE}">${sheetViewsXml}${colsXml}<sheetData>`
   }
 
   #take(): Buffer {
@@ -85,24 +138,42 @@ export class XlsxEncoder implements TabularEncoder {
     return bytes
   }
 
-  #startSheet(name: string): void {
+  #startSheet(name: string, openingXml: string): void {
     this.#sheetNames.push(name)
     this.#rowCount = 0
     this.#output.push(this.#zip.startEntry(`xl/worksheets/sheet${this.#sheetNames.length}.xml`))
-    this.#xml = `${XML_DECLARATION}<worksheet xmlns="${MAIN_NAMESPACE}"><sheetData>`
+    this.#xml = openingXml
   }
 
   #endSheet(): void {
     this.#output.push(this.#zip.endEntry(`${this.#xml}</sheetData></worksheet>`))
   }
 
-  #encodeCell(value: CsvCellInput, index: number, row: number, context: TabularRowContext): string {
-    if (value === null || value === undefined || value === '') return ''
+  #encodeCell(
+    value: CsvCellInput,
+    index: number,
+    row: number,
+    context: TabularRowContext,
+    baseStyleIndex: number
+  ): string {
     const reference = `${columnName(index)}${row}`
-    if (typeof value === 'number' && Number.isFinite(value)) {
-      return `<c r="${reference}"><v>${value}</v></c>`
+    if (value instanceof Date) {
+      const { serial, hasTime } = toExcelDateSerial(value)
+      const dateFmt = hasTime ? 'yyyy-mm-dd hh:mm:ss' : 'yyyy-mm-dd'
+      const styleIndex = this.#styles.register(context.style, dateFmt)
+      return `<c r="${reference}" s="${styleIndex}"><v>${serial}</v></c>`
     }
-    if (typeof value === 'boolean') return `<c r="${reference}" t="b"><v>${Number(value)}</v></c>`
+
+    const styleAttr = baseStyleIndex > 0 ? ` s="${baseStyleIndex}"` : ''
+    if (value === null || value === undefined || value === '') {
+      return baseStyleIndex > 0 ? `<c r="${reference}"${styleAttr}/>` : ''
+    }
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      return `<c r="${reference}"${styleAttr}><v>${value}</v></c>`
+    }
+    if (typeof value === 'boolean') {
+      return `<c r="${reference}" t="b"${styleAttr}><v>${Number(value)}</v></c>`
+    }
 
     const text = applyFormulaHandling(String(value), this.#formulaHandling, {
       rowNumber: context.rowNumber,
@@ -117,7 +188,7 @@ export class XlsxEncoder implements TabularEncoder {
         { rowNumber: context.rowNumber }
       )
     }
-    return `<c r="${reference}" t="inlineStr"><is><t xml:space="preserve">${escapeCellText(text)}</t></is></c>`
+    return `<c r="${reference}" t="inlineStr"${styleAttr}><is><t xml:space="preserve">${escapeCellText(text)}</t></is></c>`
   }
 
   writeRow(cells: readonly CsvCellInput[], context: TabularRowContext): Buffer {
@@ -128,7 +199,16 @@ export class XlsxEncoder implements TabularEncoder {
         { rowNumber: context.rowNumber }
       )
     }
-    const encoded = cells.map((cell, index) => this.#encodeCell(cell, index, row, context))
+    if (context.style !== undefined) {
+      normalizeCellStyle(context.style)
+    }
+    const baseStyleIndex =
+      context.style !== undefined && cells.some((cell) => !(cell instanceof Date))
+        ? this.#styles.register(context.style)
+        : 0
+    const encoded = cells.map((cell, index) =>
+      this.#encodeCell(cell, index, row, context, baseStyleIndex)
+    )
     this.#rowCount = row
     this.#xml += `<row r="${row}">${encoded.join('')}</row>`
     if (this.#xml.length >= FLUSH_LENGTH) {
@@ -138,13 +218,14 @@ export class XlsxEncoder implements TabularEncoder {
     return this.#take()
   }
 
-  addSheet(rawName: string): Buffer {
+  addSheet(rawName: string, options?: SpreadsheetSheetOptions): Buffer {
     const name = sanitizeSheetName(rawName)
     if (this.#sheetNames.some((other) => other.toLowerCase() === name.toLowerCase())) {
       throw new InvalidArgumentsException(`Invalid sheet name: "${name}" is already used.`)
     }
+    const openingXml = this.#buildWorksheetHeader(options)
     this.#endSheet()
-    this.#startSheet(name)
+    this.#startSheet(name, openingXml)
     return this.#take()
   }
 
@@ -175,6 +256,15 @@ export class XlsxEncoder implements TabularEncoder {
       ({ id }) =>
         `<Override PartName="/xl/worksheets/sheet${id}.xml" ContentType="${CONTENT_TYPE}.worksheet+xml"/>`
     )
+    if (this.#styles.hasStyles) {
+      this.#output.push(this.#zip.addEntry('xl/styles.xml', this.#styles.toXml()))
+      relationships.push(
+        `<Relationship Id="rId${sheets.length + 1}" Type="${RELATIONSHIP_NAMESPACE}/styles" Target="styles.xml"/>`
+      )
+      overrides.push(
+        `<Override PartName="/xl/styles.xml" ContentType="${CONTENT_TYPE}.styles+xml"/>`
+      )
+    }
     this.#output.push(
       this.#zip.addEntry(
         'xl/workbook.xml',
