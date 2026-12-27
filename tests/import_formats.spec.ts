@@ -227,6 +227,33 @@ test.group('importer formats', () => {
     assert.equal(customPreview.counts.create, 1)
   })
 
+  test('supports opt-in CSV encoding in defineImporter() while keeping .xlsx UTF-8', async ({
+    assert,
+  }) => {
+    const importer = defineImporter({
+      encoding: 'windows-1252',
+      columns: { name: { required: true } },
+    })
+    const win1252Csv = Uint8Array.from([
+      ...Buffer.from('name\r\nCaf', 'ascii'),
+      0xe9,
+      ...Buffer.from('\r\n', 'ascii'),
+    ])
+    const csvPreview = await importer.preview(win1252Csv, undefined)
+    assert.equal(csvPreview.counts.create, 1)
+    assert.equal(csvPreview.rows[0].label, 'Café')
+
+    // .xlsx workbooks still import normally when encoding is configured.
+    const xlsxPreview = await importer.preview(xlsx, undefined)
+    assert.equal(xlsxPreview.counts.create, 1)
+    assert.equal(xlsxPreview.rows[0].label, 'Ada')
+
+    assert.throws(
+      () => defineImporter({ columns, encoding: 'invalid-encoding' }),
+      InvalidArgumentsException
+    )
+  })
+
   test('refuses an invalid formats option', ({ assert }) => {
     for (const formats of [[], ['xls'], 'csv'] as unknown as ImporterFormat[][]) {
       assert.throws(() => defineImporter({ columns, formats }), InvalidArgumentsException)

@@ -677,4 +677,170 @@ test.group('SimpleSpreadsheetReader & CSV parser', () => {
       )
     }
   })
+
+  test('decodes opt-in CSV encodings (windows-1252, iso-8859-1, utf-16le, utf-16be) safely', async ({
+    assert,
+  }) => {
+    // Windows-1252 bytes: "item,price,note\r\nCafé,£10 / €12,A—B\r\n"
+    const win1252 = Uint8Array.from([
+      ...Buffer.from('item,price,note\r\nCaf', 'ascii'),
+      0xe9, // é
+      ...Buffer.from(',', 'ascii'),
+      0xa3, // £
+      ...Buffer.from('10 / ', 'ascii'),
+      0x80, // €
+      ...Buffer.from('12,A', 'ascii'),
+      0x97, // —
+      ...Buffer.from('B\r\n', 'ascii'),
+    ])
+
+    // Default UTF-8 still rejects Windows-1252 bytes.
+    await assert.rejects(
+      () => SimpleSpreadsheetReader.fromBuffer(win1252).toArray(),
+      /not valid UTF-8/
+    )
+
+    for (const enc of ['windows-1252', 'iso-8859-1']) {
+      const rows = await SimpleSpreadsheetReader.fromBuffer(win1252).encoding(enc).toArray()
+      assert.equal(rows.length, 1)
+      assert.equal(rows[0].data.item, 'Café')
+      assert.equal(rows[0].data.price, '£10 / €12')
+      assert.equal(rows[0].data.note, 'A—B')
+    }
+
+    // Excel "Unicode Text" UTF-16LE with BOM FF FE and tab delimiter, split 1 byte at a time.
+    const utf16lePayload = Buffer.concat([
+      Buffer.from([0xff, 0xfe]),
+      Buffer.from('name\tcity\r\nAda\tCafé\r\n', 'utf16le'),
+    ])
+    async function* singleByteUtf16() {
+      for (let i = 0; i < utf16lePayload.length; i += 1) {
+        yield utf16lePayload.subarray(i, i + 1)
+      }
+    }
+    const utf16leRows = await SimpleSpreadsheetReader.fromStream(singleByteUtf16(), {
+      encoding: 'utf-16le',
+      delimiter: '\t',
+    }).toArray()
+    assert.equal(utf16leRows.length, 1)
+    assert.deepEqual(Object.keys(utf16leRows[0].data), ['name', 'city'])
+    assert.equal(utf16leRows[0].data.name, 'Ada')
+    assert.equal(utf16leRows[0].data.city, 'Café')
+
+    // UTF-16BE with BOM FE FF.
+    const utf16beBody = Buffer.from('name\nAda\n', 'utf16le')
+    utf16beBody.swap16()
+    const utf16bePayload = Buffer.concat([Buffer.from([0xfe, 0xff]), utf16beBody])
+    const utf16beRows = await SimpleSpreadsheetReader.fromBuffer(utf16bePayload)
+      .encoding('utf-16be')
+      .toArray()
+    assert.equal(utf16beRows.length, 1)
+    assert.equal(utf16beRows[0].data.name, 'Ada')
+
+    // Genuine embedded NUL (\u0000 = 0x00 0x00) in UTF-16LE is still rejected.
+    const utf16WithNul = Buffer.from('name\nA\0B\n', 'utf16le')
+    await assert.rejects(
+      () => SimpleSpreadsheetReader.fromBuffer(utf16WithNul).encoding('utf-16le').toArray(),
+      /NUL byte.*utf-16le/
+    )
+
+    // Invalid UTF-16LE byte stream (lone surrogate or truncated odd trailing byte) reports encoding name.
+    await assert.rejects(
+      () =>
+        SimpleSpreadsheetReader.fromBuffer(Uint8Array.from([0x00, 0xd8]))
+          .encoding('utf-16le')
+          .toArray(),
+      /not valid utf-16le/
+    )
+    await assert.rejects(
+      () =>
+        SimpleSpreadsheetReader.fromBuffer(Uint8Array.from([0x61]))
+          .encoding('utf-16le')
+          .toArray(),
+      /not valid utf-16le/
+    )
+
+    // Invalid encoding names throw InvalidArgumentsException eagerly.
+    assert.throws(
+      () => SimpleSpreadsheetReader.fromString('a').encoding(''),
+      InvalidArgumentsException
+    )
+    assert.throws(
+      () => SimpleSpreadsheetReader.fromString('a').encoding('not-a-real-encoding'),
+      InvalidArgumentsException
+    )
+    assert.throws(
+      () => SimpleSpreadsheetReader.fromString('a', { encoding: 'bogus-encoding' }),
+      InvalidArgumentsException
+    )
+  })
+
+  test('preserveEmptyRows() keeps interior CSV blank lines, avoids bogus EOF row and enforces maxRows', async ({
+    assert,
+  }) => {
+    const csv = 'name,email\r\nAda,ada@example.com\r\n\r\nGrace,grace@example.com\r\n'
+    const rows = await SimpleSpreadsheetReader.fromString(csv)
+      .preserveEmptyRows()
+      .mapValues((value, header) => (value === '' ? `<empty:${header}>` : value))
+      .toArray()
+    assert.equal(rows.length, 3)
+    assert.equal(rows[0].rowNumber, 2)
+    assert.equal(rows[0].data.name, 'Ada')
+    assert.equal(rows[1].rowNumber, 3)
+    assert.equal(rows[1].data.name, '<empty:name>')
+    assert.equal(rows[1].data.email, '<empty:email>')
+    assert.equal(rows[2].rowNumber, 4)
+    assert.equal(rows[2].data.name, 'Grace')
+
+    // Trailing newline at EOF does not emit a bogus extra row; a second newline does.
+    const singleTrailing = await SimpleSpreadsheetReader.fromString('a\n1\n', {
+      preserveEmptyRows: true,
+    }).toArray()
+    assert.deepEqual(
+      singleTrailing.map((r) => [r.rowNumber, r.data.a]),
+      [[2, '1']]
+    )
+    const doubleTrailing = await SimpleSpreadsheetReader.fromString('a\n1\n\n')
+      .preserveEmptyRows()
+      .toArray()
+    assert.deepEqual(
+      doubleTrailing.map((r) => [r.rowNumber, r.data.a]),
+      [
+        [2, '1'],
+        [3, ''],
+      ]
+    )
+
+    // Blank rows count toward limits.maxRows to prevent empty-line DoS.
+    await assert.rejects(
+      () =>
+        SimpleSpreadsheetReader.fromString(`a\n${'\n'.repeat(20)}`)
+          .preserveEmptyRows()
+          .limits({ maxRows: 5 })
+          .toArray(),
+      E_SPREADSHEET_TOO_LARGE
+    )
+
+    // Interaction with headerOnRow().
+    const withPreamble = 'Banner\n\nname,email\n\nAda,ada@example.com\n'
+    const preambleRows = await SimpleSpreadsheetReader.fromString(withPreamble)
+      .headerOnRow(3)
+      .preserveEmptyRows()
+      .toArray()
+    assert.deepEqual(
+      preambleRows.map((r) => [r.rowNumber, r.data.name, r.data.email]),
+      [
+        [4, '', ''],
+        [5, 'Ada', 'ada@example.com'],
+      ]
+    )
+    await assert.rejects(
+      () =>
+        SimpleSpreadsheetReader.fromString(withPreamble)
+          .headerOnRow(2)
+          .preserveEmptyRows()
+          .toArray(),
+      E_SPREADSHEET_HEADERS
+    )
+  })
 })

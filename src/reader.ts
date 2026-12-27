@@ -2,6 +2,7 @@ import { InvalidArgumentsException } from '@adonisjs/core/exceptions'
 import { csvDriver } from './csv_driver.ts'
 import {
   assertValidDelimiter,
+  assertValidEncoding,
   assertValidHeaderOnRow,
   resolveSpreadsheetLimits,
 } from './csv_parser.ts'
@@ -85,7 +86,9 @@ export class SimpleSpreadsheetReader {
   #driver: TabularFormatDriver
   #sheet: number | string | undefined
   #delimiter: string
+  #encoding: string
   #headerOnRow: number | undefined
+  #preserveEmptyRows = false
   #limits: SpreadsheetLimits
   #formulaHandling: FormulaHandling
   #headerMode: 'read' | 'skip' | 'none' = 'read'
@@ -102,9 +105,12 @@ export class SimpleSpreadsheetReader {
     this.#driver = options.driver ?? csvDriver
     this.#delimiter = options.delimiter ?? ','
     assertValidDelimiter(this.#delimiter)
+    this.#encoding = options.encoding ?? 'utf-8'
+    assertValidEncoding(this.#encoding)
     if (options.headerOnRow !== undefined) {
       this.#headerOnRow = assertValidHeaderOnRow(options.headerOnRow)
     }
+    this.#preserveEmptyRows = options.preserveEmptyRows ?? false
     this.#limits = options.limits ? { ...options.limits } : {}
     resolveSpreadsheetLimits(this.#limits)
     this.#formulaHandling = options.formulaHandling ?? 'allow'
@@ -221,6 +227,37 @@ export class SimpleSpreadsheetReader {
   delimiter(char: string): this {
     assertValidDelimiter(char)
     this.#delimiter = char
+    return this
+  }
+
+  /**
+   * Sets the CSV character encoding decoded via Node.js `TextDecoder` (for example
+   * `'windows-1252'`, `'iso-8859-1'`, or `'utf-16le'`). Ignored for `.xlsx` files, whose XML is
+   * always UTF-8. Defaults to `'utf-8'`.
+   *
+   * @example
+   * ```ts
+   * reader.encoding('windows-1252')
+   * ```
+   */
+  encoding(encoding: string): this {
+    assertValidEncoding(encoding)
+    this.#encoding = encoding
+    return this
+  }
+
+  /**
+   * Preserves blank lines in CSV files and empty or skipped rows in `.xlsx` sheets instead of
+   * dropping them. Preserved empty rows map every header to `''` (and run through `mapValues()`)
+   * and count toward `limits.maxRows`.
+   *
+   * @example
+   * ```ts
+   * reader.preserveEmptyRows()
+   * ```
+   */
+  preserveEmptyRows(): this {
+    this.#preserveEmptyRows = true
     return this
   }
 
@@ -484,10 +521,12 @@ export class SimpleSpreadsheetReader {
   #read(countFirstRowAsHeader: boolean): AsyncIterable<RawTabularRecord> {
     return this.#driver.read(this.#source, {
       delimiter: this.#delimiter,
+      encoding: this.#encoding,
       limits: resolveSpreadsheetLimits(this.#limits),
       sheet: this.#sheet,
       countFirstRowAsHeader,
       headerOnRow: this.#headerOnRow,
+      preserveEmptyRows: this.#preserveEmptyRows,
     })
   }
 

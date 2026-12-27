@@ -43,8 +43,10 @@ Anything that is not a workbook is read as CSV, so an image or a PDF fails with 
 error; use `extnames` on the upload to refuse those first. The [`.xlsx` guide](xlsx.md) covers uploads,
 sheets, dates and formulas.
 
-## Preamble rows and starter templates
+## Preamble rows, encoding and starter templates
 
 Set `headerOnRow` (1-based physical row number) when uploaded reports contain title or metadata lines
-above the column headers. Generate downloadable starter files directly from the schema with
-`importer.buildTemplate()` (CSV) or `await importer.buildXlsxTemplate()` (`.xlsx`).
+above the column headers. Set `encoding` (for example `'windows-1252'` or `'utf-16le'`) to accept
+non-UTF-8 CSV uploads; `.xlsx` workbooks always decode as UTF-8 regardless of `encoding`. Generate
+downloadable starter files directly from the schema with `importer.buildTemplate()` (CSV) or
+`await importer.buildXlsxTemplate()` (`.xlsx`).

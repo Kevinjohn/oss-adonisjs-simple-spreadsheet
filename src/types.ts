@@ -82,10 +82,21 @@ export interface CsvReaderOptions {
   /** CSV only. Single-character field delimiter. Defaults to `','`. */
   delimiter?: string
   /**
+   * CSV only. Character encoding accepted by Node.js `TextDecoder` (for example `'windows-1252'`,
+   * `'iso-8859-1'`, or `'utf-16le'`). Ignored for `.xlsx` files, whose XML is always UTF-8.
+   * Defaults to `'utf-8'`.
+   */
+  encoding?: string
+  /**
    * 1-based physical row number containing the header row. Records before this row are discarded
    * as preamble. Defaults to the first non-blank record.
    */
   headerOnRow?: number
+  /**
+   * Emit blank lines (CSV) and empty or skipped rows (`.xlsx`) instead of dropping them. Emitted
+   * empty rows count toward `limits.maxRows`. Defaults to `false`.
+   */
+  preserveEmptyRows?: boolean
   /** Resource bounds enforced during streaming parse. */
   limits?: SpreadsheetLimits
   /** Formula handling on read. Defaults to `'allow'` on raw reader, `'reject'` on importer. */
@@ -262,7 +273,10 @@ export interface XlsxTemplateFile {
 }
 
 /** Options for the low-level RFC 4180 CSV parser (`parseCsvText`). */
-export interface CsvParserOptions extends Pick<CsvReaderOptions, 'delimiter' | 'limits'> {
+export interface CsvParserOptions extends Pick<
+  CsvReaderOptions,
+  'delimiter' | 'encoding' | 'limits' | 'preserveEmptyRows'
+> {
   /** Whether the first non-blank record represents a header row excluded from `limits.maxRows`. */
   countFirstRowAsHeader?: boolean
   /**
@@ -296,6 +310,11 @@ export interface ImporterBaseOptions<TColumns extends Record<string, ColumnDefin
   headerOnRow?: number
   /** CSV only. Field delimiter. Defaults to `','`. */
   delimiter?: string
+  /**
+   * CSV only. Character encoding accepted by Node.js `TextDecoder` (for example `'windows-1252'`
+   * or `'utf-16le'`). Ignored for `.xlsx` files. Defaults to `'utf-8'`.
+   */
+  encoding?: string
   /** Resource bounds enforced during parsing. */
   limits?: SpreadsheetLimits
   /** Default formula handling for mapped text cells. Defaults to `'reject'`. */
@@ -329,6 +348,11 @@ export interface ImporterDefinition<
   headerOnRow?: number
   /** CSV only. Field delimiter. Defaults to `','`. */
   delimiter?: string
+  /**
+   * CSV only. Character encoding accepted by Node.js `TextDecoder` (for example `'windows-1252'`
+   * or `'utf-16le'`). Ignored for `.xlsx` files. Defaults to `'utf-8'`.
+   */
+  encoding?: string
   /** Resource bounds enforced during parsing. */
   limits?: SpreadsheetLimits
   /** Default formula handling for mapped text cells. Defaults to `'reject'`. */
