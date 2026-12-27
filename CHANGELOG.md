@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1 - 2026-12-27
+
+### Fixed
+
+- Reject combining `noHeaderRow` with `headerStyle` or `setHeaderStyle()` (`E_SPREADSHEET_WRITER_STATE` on `SimpleSpreadsheetWriter` instances and `addNewSheet()`, `InvalidArgumentsException` on `toReadable()` and `streamDownload()`).
+- Make `XlsxEncoder.writeRow()` row-level atomic across cell validation and style-cap preflighting (`StyleTable.assertCanRegister()`), so a mid-row failure (for example hitting the 1,024-style limit on a mixed `Date` + styled row, or a NUL byte, formula rejection, or invalid `Date` later in the row) leaves `xl/styles.xml` unchanged.
+
 ## 0.2.0 - 2026-12-27
 
 ### Added
