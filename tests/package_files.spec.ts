@@ -18,6 +18,8 @@ if (process.env.TEST_BUILT_EXPORTS === '1') {
     assert.include(files, 'build/src/importer.js')
     assert.include(files, 'build/src/importer.d.ts')
     assert.include(files, 'build/src/types.d.ts')
+    assert.include(files, 'build/src/xlsx.js')
+    assert.include(files, 'build/src/xlsx.d.ts')
     assert.include(files, 'CHANGELOG.md')
     for (const file of files) {
       assert.notMatch(file, /^(?:tests|bin|docs)\//)

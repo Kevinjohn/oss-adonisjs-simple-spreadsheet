@@ -9,6 +9,10 @@ export const DEFAULT_MAX_BYTES = 2 * 1024 * 1024
 export const DEFAULT_MAX_ROWS = 10_000
 /** Default column limit per row (64 columns). */
 export const DEFAULT_MAX_COLUMNS = 64
+const DEFAULT_MAX_UNCOMPRESSED_BYTES = 20 * 1024 * 1024
+const DEFAULT_MAX_COMPRESSION_RATIO = 100
+const DEFAULT_MAX_ENTRIES = 256
+const DEFAULT_MAX_SHARED_STRINGS = 100_000
 
 function assertNonNegativeSafeInteger(value: number, optionName: string, minimum: number): number {
   if (!Number.isSafeInteger(value) || value < minimum) {
@@ -32,6 +36,26 @@ export function resolveSpreadsheetLimits(limits?: SpreadsheetLimits): Required<S
       limits?.maxColumns ?? DEFAULT_MAX_COLUMNS,
       'limits.maxColumns',
       1
+    ),
+    maxUncompressedBytes: assertNonNegativeSafeInteger(
+      limits?.maxUncompressedBytes ?? DEFAULT_MAX_UNCOMPRESSED_BYTES,
+      'limits.maxUncompressedBytes',
+      1
+    ),
+    maxCompressionRatio: assertNonNegativeSafeInteger(
+      limits?.maxCompressionRatio ?? DEFAULT_MAX_COMPRESSION_RATIO,
+      'limits.maxCompressionRatio',
+      1
+    ),
+    maxEntries: assertNonNegativeSafeInteger(
+      limits?.maxEntries ?? DEFAULT_MAX_ENTRIES,
+      'limits.maxEntries',
+      1
+    ),
+    maxSharedStrings: assertNonNegativeSafeInteger(
+      limits?.maxSharedStrings ?? DEFAULT_MAX_SHARED_STRINGS,
+      'limits.maxSharedStrings',
+      0
     ),
   }
 }

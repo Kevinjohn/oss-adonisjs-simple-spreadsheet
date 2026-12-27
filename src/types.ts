@@ -6,21 +6,36 @@ import type { Readable } from 'node:stream'
  *
  * - `'reject'`: throw or report `E_SPREADSHEET_FORMULA` when a trigger is encountered.
  * - `'escape'`: prefix the cell with a single quote (`'`) so spreadsheets render it as literal text.
- * - `'allow'`: leave the cell untouched.
+ * - `'allow'`: leave the cell untouched. An `.xlsx` formula cell gives its stored result, or its
+ *   formula text when the file has none.
  */
 export type FormulaHandling = 'reject' | 'escape' | 'allow'
 
-/** Byte, row and column bounds enforced while reading a spreadsheet. */
+/** Byte, row, column and archive bounds enforced while reading a spreadsheet. */
 export interface SpreadsheetLimits {
-  /** Maximum UTF-8 byte count accepted across the entire input. Defaults to 2 MiB. */
+  /** Maximum byte count accepted across the entire input (compressed, for `.xlsx`). Defaults to 2 MiB. */
   maxBytes?: number
   /** Maximum number of data rows (excluding the header row when present). Defaults to 10_000. */
   maxRows?: number
   /** Maximum number of columns per row. Defaults to 64. */
   maxColumns?: number
+  /**
+   * `.xlsx` only: maximum decompressed bytes across the archive, and separately the maximum
+   * characters of cell text one sheet may expand to. Defaults to 20 MiB.
+   */
+  maxUncompressedBytes?: number
+  /**
+   * `.xlsx` only: maximum decompressed-to-compressed ratio of one archive entry, checked once the
+   * entry has produced more than 64 KiB. Defaults to 100.
+   */
+  maxCompressionRatio?: number
+  /** `.xlsx` only: maximum number of archive entries. Defaults to 256. */
+  maxEntries?: number
+  /** `.xlsx` only: maximum number of entries in the shared string table. Defaults to 100_000. */
+  maxSharedStrings?: number
 }
 
-/** Raw cell types accepted when serialising rows to CSV. */
+/** Raw cell types accepted when serialising rows. */
 export type CsvCellInput = string | number | boolean | null | undefined
 
 /** Input shape accepted by `SimpleSpreadsheetReader` and `CsvImporter`. */
@@ -39,6 +54,15 @@ export interface RawCsvRecord {
   cells: string[]
 }
 
+/** One raw record yielded by a `TabularFormatDriver`. */
+export interface RawTabularRecord extends RawCsvRecord {
+  /**
+   * Results stored next to formula cells, by 0-based cell index. `cells` holds the formula text
+   * (`=SUM(A1:A2)`); readers use the stored result instead only under `formulaHandling: 'allow'`.
+   */
+  cachedValues?: ReadonlyMap<number, string>
+}
+
 /** One structured row yielded by `SimpleSpreadsheetReader.rows()`. */
 export interface CsvRowRecord {
   rowNumber: number
@@ -47,7 +71,9 @@ export interface CsvRowRecord {
 
 /** Options for `SimpleSpreadsheetReader`. */
 export interface CsvReaderOptions {
-  /** Single-character field delimiter. Defaults to `','`. */
+  /** File format driver, such as `xlsxDriver()` from the `./xlsx` entry point. Defaults to CSV. */
+  driver?: TabularFormatDriver
+  /** CSV only. Single-character field delimiter. Defaults to `','`. */
   delimiter?: string
   /** Resource bounds enforced during streaming parse. */
   limits?: SpreadsheetLimits
@@ -57,20 +83,81 @@ export interface CsvReaderOptions {
 
 /** Options for `SimpleSpreadsheetWriter`. */
 export interface CsvWriterOptions {
-  /** Single-character field delimiter. Defaults to `','`. */
+  /** File format driver, such as `xlsxDriver()` from the `./xlsx` entry point. Defaults to CSV. */
+  driver?: TabularFormatDriver
+  /**
+   * Name of the first sheet, for formats that have sheets. Characters Excel forbids become `_` and
+   * the name is cut to 31 characters. Defaults to `'Sheet1'`.
+   */
+  sheetName?: string
+  /** CSV only. Single-character field delimiter. Defaults to `','`. */
   delimiter?: string
-  /** Emit a leading UTF-8 BOM (`\uFEFF`) for Excel compatibility. Defaults to `true`. */
+  /** CSV only. Emit a leading UTF-8 BOM (`\uFEFF`) for Excel compatibility. Defaults to `true`. */
   bom?: boolean
-  /** Line terminator. Defaults to `'\r\n'` per RFC 4180. */
+  /** CSV only. Line terminator. Defaults to `'\r\n'` per RFC 4180. */
   lineEnding?: '\r\n' | '\n'
   /** Formula protection when writing cells. Defaults to `'escape'`. */
   formulaHandling?: FormulaHandling
 }
 
-/** Options for pull-driven CSV streams (`toReadable` and `streamDownload`). */
+/** Options for pull-driven streams (`toReadable` and `streamDownload`). */
 export interface CsvStreamOptions extends CsvWriterOptions {
   /** Explicit header row emitted before any data rows. */
   headers?: readonly string[]
+}
+
+/** Options a reader or importer passes to `TabularFormatDriver.read()`. */
+export interface TabularReadOptions extends CsvParserOptions {
+  /** Sheet to read: a 1-based position or an exact name. Defaults to the first sheet. */
+  sheet?: number | string
+}
+
+/** Position details used in error messages while a row is written. */
+export interface TabularRowContext {
+  /** 1-based row number within the current sheet. */
+  rowNumber: number
+  /** Column names, when a header row is known. */
+  columns?: readonly string[]
+}
+
+/**
+ * Writes one file. Each method returns the output that is ready, which may be empty. Returned bytes
+ * belong to the writer from then on, so an encoder must not reuse their buffer.
+ */
+export interface TabularEncoder {
+  /**
+   * Encodes one row. The encoder applies `formulaHandling` to every text cell itself, with
+   * `applyFormulaHandling()`: the writer passes cells on unchecked. It must be unchanged after it
+   * throws.
+   */
+  writeRow(cells: readonly CsvCellInput[], context: TabularRowContext): string | Uint8Array
+  /**
+   * Ends the current sheet and starts another. Absent for formats without sheets, for which the
+   * writer refuses both `addNewSheet()` and the `sheetName` option.
+   */
+  addSheet?(name: string): string | Uint8Array
+  /** Completes the file. Absent for formats that are complete after every row. */
+  finish?(): string | Uint8Array
+}
+
+/** File format used by `SimpleSpreadsheetReader`, `SimpleSpreadsheetWriter` and `defineImporter`. */
+export interface TabularFormatDriver {
+  /** File extension including the dot, such as `'.xlsx'`. */
+  readonly extension: string
+  /** `Content-Type` used by `SimpleSpreadsheetWriter.streamDownload()`. */
+  readonly contentType: string
+  /**
+   * Streams raw records. The driver enforces `options.limits`, which readers and importers pass with
+   * every default filled in.
+   */
+  read(source: CsvSourceInput, options?: TabularReadOptions): AsyncIterable<RawTabularRecord>
+  /**
+   * Lists sheet names in workbook order. Absent for formats without sheets, for which readers and
+   * importers refuse every sheet selection.
+   */
+  getSheetNames?(source: CsvSourceInput, limits?: SpreadsheetLimits): Promise<string[]>
+  /** Starts one output file. */
+  createEncoder(options: Required<Omit<CsvWriterOptions, 'driver'>>): TabularEncoder
 }
 
 /** Minimal HTTP response interface compatible with AdonisJS `HttpContext['response']`. */
@@ -83,7 +170,7 @@ export interface HttpResponseLike {
 
 /** Declarative specification for one column in `defineImporter`. */
 export interface ColumnDefinition {
-  /** Whether the column header must exist in the CSV. */
+  /** Whether the column header must exist in the file. */
   required?: boolean
   /** Case- and separator-insensitive alternative header names mapped to this column. */
   aliases?: readonly string[]
@@ -153,11 +240,23 @@ export interface CsvParserOptions extends Pick<CsvReaderOptions, 'delimiter' | '
   countFirstRowAsHeader?: boolean
 }
 
+/** File format an importer recognises by itself. */
+export type ImporterFormat = 'csv' | 'xlsx'
+
 /** Shared base configuration options for `defineImporter` overloads. */
 export interface ImporterBaseOptions<TColumns extends Record<string, ColumnDefinition>> {
   /** Column schema defining headers, aliases, required flags and template examples. */
   columns: TColumns
-  /** Field delimiter. Defaults to `','`. */
+  /**
+   * Built-in formats to accept, recognised by content and not by file name. Defaults to
+   * `['csv', 'xlsx']`; use `['csv']` to refuse workbooks.
+   */
+  formats?: readonly ImporterFormat[]
+  /** Driver for a format that is not built in, in place of `formats`. */
+  driver?: TabularFormatDriver
+  /** Sheet to read from a workbook: a 1-based position or an exact name. Ignored for CSV files. */
+  sheet?: number | string
+  /** CSV only. Field delimiter. Defaults to `','`. */
   delimiter?: string
   /** Resource bounds enforced during parsing. */
   limits?: SpreadsheetLimits
@@ -176,7 +275,16 @@ export interface ImporterDefinition<
 > {
   /** Column schema defining headers, aliases, required flags and template examples. */
   columns: TColumns
-  /** Field delimiter. Defaults to `','`. */
+  /**
+   * Built-in formats to accept, recognised by content and not by file name. Defaults to
+   * `['csv', 'xlsx']`; use `['csv']` to refuse workbooks.
+   */
+  formats?: readonly ImporterFormat[]
+  /** Driver for a format that is not built in, in place of `formats`. */
+  driver?: TabularFormatDriver
+  /** Sheet to read from a workbook: a 1-based position or an exact name. Ignored for CSV files. */
+  sheet?: number | string
+  /** CSV only. Field delimiter. Defaults to `','`. */
   delimiter?: string
   /** Resource bounds enforced during parsing. */
   limits?: SpreadsheetLimits

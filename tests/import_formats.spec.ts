@@ -1,0 +1,142 @@
+import { spawnSync } from 'node:child_process'
+import { writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { Readable } from 'node:stream'
+import { fileURLToPath } from 'node:url'
+import { test } from '@japa/runner'
+import { InvalidArgumentsException } from '@adonisjs/core/exceptions'
+import {
+  E_SPREADSHEET_HEADERS,
+  E_SPREADSHEET_MALFORMED,
+  defineImporter,
+  type CsvSourceInput,
+  type ImporterFormat,
+} from '../index.ts'
+import { xlsxDriver } from '../src/xlsx.ts'
+import { buildWorkbook, text } from './helpers/xlsx.ts'
+
+const columns = { name: { required: true } }
+const csv = Buffer.from('name\nAda\n')
+const xlsx = buildWorkbook({
+  rows: `<row>${text('A1', 'name')}</row><row>${text('A2', 'Ada')}</row>`,
+})
+const legacyXls = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1])
+
+async function labels(source: CsvSourceInput, formats?: ImporterFormat[]): Promise<string[]> {
+  const preview = await defineImporter({ columns, formats }).preview(source, undefined)
+  return preview.rows.map((row) => row.label)
+}
+
+/** Yields `bytes` in small pieces from one buffer, which it overwrites every time. */
+async function* reusingChunks(bytes: Buffer, size: number) {
+  const shared = Buffer.alloc(size)
+  for (let at = 0; at < bytes.length; at += size) {
+    const length = bytes.copy(shared, 0, at, at + size)
+    yield shared.subarray(0, length)
+  }
+}
+
+test.group('importer formats', () => {
+  test('one importer accepts CSV and .xlsx from every kind of source', async ({ assert, fs }) => {
+    await fs.mkdir('.')
+    for (const bytes of [csv, xlsx]) {
+      // The name says nothing about the content.
+      const tmpPath = join(fs.basePath, 'upload.tmp')
+      await writeFile(tmpPath, bytes)
+      assert.deepEqual(await labels(bytes), ['Ada'])
+      assert.deepEqual(await labels({ tmpPath, clientName: 'wrong.pdf' }), ['Ada'])
+      assert.deepEqual(await labels(Readable.from([bytes])), ['Ada'])
+      assert.deepEqual(await labels(reusingChunks(bytes, 1)), ['Ada'])
+      assert.deepEqual(await labels(reusingChunks(bytes, 3)), ['Ada'])
+    }
+    assert.deepEqual(await labels('name\nAda\n'), ['Ada'])
+    // Shorter than the bytes that identify a workbook.
+    const short = await labels(Buffer.from('a')).catch((error) => error)
+    assert.instanceOf(short, E_SPREADSHEET_HEADERS)
+  })
+
+  test('refuses the formats an importer does not accept', async ({ assert }) => {
+    assert.deepEqual(await labels(csv, ['csv']), ['Ada'])
+    assert.deepEqual(await labels(xlsx, ['xlsx']), ['Ada'])
+    const refusals: Array<[string | Buffer, ImporterFormat[], RegExp]> = [
+      [xlsx, ['csv'], /not a CSV file. Save it as CSV UTF-8/],
+      [legacyXls, ['csv'], /not a CSV file. Save it as CSV UTF-8/],
+      [csv, ['xlsx'], /not an .xlsx workbook. Save it as .xlsx/],
+      ['name\nAda\n', ['xlsx'], /not an .xlsx workbook. Save it as .xlsx/],
+      [legacyXls, ['csv', 'xlsx'], /legacy .xls or password-protected/],
+    ]
+    for (const [bytes, formats, message] of refusals) {
+      const error = await labels(bytes, formats).catch((thrown) => thrown)
+      assert.instanceOf(error, E_SPREADSHEET_MALFORMED)
+      assert.match(error.message, message)
+    }
+  })
+
+  test('releases the source when it refuses a file', async ({ assert }) => {
+    const source = Readable.from([xlsx, xlsx])
+    await labels(source, ['csv']).catch(() => {})
+    assert.isTrue(source.destroyed)
+  })
+
+  test('uses the sheet for workbooks only', async ({ assert }) => {
+    const importer = defineImporter({ columns, sheet: 'Data' })
+    for (const bytes of [csv, xlsx]) {
+      const { counts } = await importer.preview(bytes, undefined)
+      assert.equal(counts.create, 1)
+    }
+    const missing = defineImporter({ columns, sheet: 'Other' })
+    const { counts } = await missing.preview(csv, undefined)
+    assert.equal(counts.create, 1)
+    await assert.rejects(() => missing.preview(xlsx, undefined))
+  })
+
+  test('advises on semicolons for CSV only', async ({ assert }) => {
+    const workbook = buildWorkbook({ rows: `<row>${text('A1', 'Name;Total')}</row>` })
+    const fromCsv = await labels('Name;Total\n').catch((error) => error)
+    const fromXlsx = await labels(workbook).catch((error) => error)
+    assert.instanceOf(fromCsv, E_SPREADSHEET_HEADERS)
+    assert.match(fromCsv.message, /semicolon/)
+    assert.instanceOf(fromXlsx, E_SPREADSHEET_HEADERS)
+    assert.notMatch(fromXlsx.message, /semicolon/)
+  })
+
+  test('builds a CSV template only when it could read it back', ({ assert }) => {
+    assert.equal(defineImporter({ columns }).buildTemplate().filename.endsWith('.csv'), true)
+    assert.throws(
+      () => defineImporter({ columns, formats: ['xlsx'] }).buildTemplate(),
+      InvalidArgumentsException
+    )
+  })
+
+  test('refuses an invalid formats option', ({ assert }) => {
+    for (const formats of [[], ['xls'], 'csv'] as unknown as ImporterFormat[][]) {
+      assert.throws(() => defineImporter({ columns, formats }), InvalidArgumentsException)
+    }
+    assert.throws(
+      () => defineImporter({ columns, formats: ['xlsx'], driver: xlsxDriver() }),
+      InvalidArgumentsException
+    )
+  })
+
+  test('loads the .xlsx code only when a workbook arrives', ({ assert }) => {
+    const script = `
+      import { registerHooks } from 'node:module'
+      const loaded = []
+      registerHooks({ load(url, context, next) { loaded.push(url); return next(url, context) } })
+      const { defineImporter } = await import(${JSON.stringify(new URL('../index.ts', import.meta.url).href)})
+      const importer = defineImporter({ columns: { name: {} } })
+      const driver = ${JSON.stringify(new URL('../src/xlsx', import.meta.url).href)}
+      const hasDriver = () => loaded.some((url) => url === driver + '.ts' || url.startsWith(driver + '/'))
+      await importer.preview('name\\nAda\\n', undefined)
+      const before = hasDriver()
+      await importer.preview(Buffer.from('${xlsx.toString('base64')}', 'base64'), undefined)
+      console.log(JSON.stringify([before, hasDriver()]))
+    `
+    const { stdout, stderr } = spawnSync(
+      process.execPath,
+      ['--import=@poppinss/ts-exec', '--input-type=module', '--eval', script],
+      { cwd: fileURLToPath(new URL('../', import.meta.url)), encoding: 'utf8' }
+    )
+    assert.equal(stdout.trim(), '[false,true]', stderr)
+  })
+})

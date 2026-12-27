@@ -1,11 +1,12 @@
 # User story catalogue
 
-Reviewed source: `main` (package v0.1.1).
+Reviewed source: `main` (after package v0.1.1).
 
 ## Index
 
-| Story       | Action                                                            | Spec                                          |
-| ----------- | ----------------------------------------------------------------- | --------------------------------------------- |
-| US-SHEET-01 | Stream bounded RFC 4180 CSV rows with formula protection          | [reader.spec.ts](../tests/reader.spec.ts)     |
-| US-SHEET-02 | Stream pull-driven CSV downloads without buffering or deadlocking | [writer.spec.ts](../tests/writer.spec.ts)     |
-| US-SHEET-03 | Preview, validate and atomically apply declarative CSV imports    | [importer.spec.ts](../tests/importer.spec.ts) |
+| Story       | Action                                                            | Spec                                                                                                                                                                |
+| ----------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| US-SHEET-01 | Stream bounded RFC 4180 CSV rows with formula protection          | [reader.spec.ts](../tests/reader.spec.ts)                                                                                                                           |
+| US-SHEET-02 | Stream pull-driven CSV downloads without buffering or deadlocking | [writer.spec.ts](../tests/writer.spec.ts)                                                                                                                           |
+| US-SHEET-03 | Preview, validate and atomically apply declarative CSV imports    | [importer.spec.ts](../tests/importer.spec.ts)                                                                                                                       |
+| US-SHEET-04 | Read, write and import bounded `.xlsx` workbooks                  | [xlsx_reader.spec.ts](../tests/xlsx_reader.spec.ts), [xlsx_writer.spec.ts](../tests/xlsx_writer.spec.ts), [import_formats.spec.ts](../tests/import_formats.spec.ts) |

@@ -1,6 +1,6 @@
 {
   "$schema": "https://typedoc.org/schema.json",
-  "entryPoints": ["index.ts", "src/types.ts", "src/importer.ts"],
+  "entryPoints": ["index.ts", "src/types.ts", "src/importer.ts", "src/xlsx.ts"],
   "out": "docs/reference/api",
   "plugin": ["typedoc-plugin-markdown"],
   "entryFileName": "index",
