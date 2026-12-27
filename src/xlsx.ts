@@ -5,8 +5,8 @@
  */
 import type {
   CsvSourceInput,
-  CsvWriterOptions,
   SpreadsheetLimits,
+  TabularEncoderOptions,
   TabularFormatDriver,
   TabularReadOptions,
 } from './types.ts'
@@ -25,7 +25,7 @@ class XlsxDriver implements TabularFormatDriver {
     return readSheetNames(source, limits)
   }
 
-  createEncoder(options: Required<Omit<CsvWriterOptions, 'driver'>>) {
+  createEncoder(options: TabularEncoderOptions) {
     return new XlsxEncoder(options)
   }
 }

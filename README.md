@@ -13,7 +13,7 @@ applications (inspired by Laravel's `spatie/simple-excel` and `maatwebsite/excel
 - Lazy RFC 4180 streaming reader (`SimpleSpreadsheetReader`) with `chunks()`, `headerOnRow()`, `formatHeadersUsing()`, opt-in CSV `encoding()`, `preserveEmptyRows()` and strict byte, row and column bounds
 - Pull-driven HTTP download streaming (`SimpleSpreadsheetWriter.streamDownload`) that never deadlocks on large exports, plus `noHeaderRow()` and `Symbol.asyncDispose`
 - OWASP CSV formula-injection protection on both read and write (`reject`, `escape`, `allow`)
-- `.xlsx` support with zip-bomb, XML and sheet limits, `hasSheet()`, `nameCurrentSheet()`, and lazy `.xlsx` template generation (`buildXlsxTemplate()`), loaded only when used
+- `.xlsx` support with zip-bomb, XML and sheet limits, `hasSheet()`, `nameCurrentSheet()`, native `Date` cells, column widths, freeze panes, bounded declarative styles, and lazy `.xlsx` template generation (`buildXlsxTemplate()`), loaded only when used
 - Declarative dry-run `preview()` and pre-validated `apply()` importer (`defineImporter` / `CsvImporter`)
 
 ## Why use it

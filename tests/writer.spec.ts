@@ -377,4 +377,48 @@ test.group('SimpleSpreadsheetWriter & streaming downloads', () => {
       InvalidArgumentsException
     )
   })
+
+  test('writes Date cells as UTC ISO-8601 in CSV and rejects invalid Dates and .xlsx-only styling options', async ({
+    assert,
+  }) => {
+    const date = new Date('2024-02-29T13:45:00.000Z')
+    assert.equal(formatCsvCell(date), '2024-02-29T13:45:00.000Z')
+    assert.equal(formatCsvRow(['Ada', date]), 'Ada,2024-02-29T13:45:00.000Z')
+    assert.throws(() => formatCsvCell(new Date('invalid')), InvalidArgumentsException)
+
+    const writer = SimpleSpreadsheetWriter.toMemory({ bom: false, lineEnding: '\n' })
+    await writer.addRow({ name: 'Ada', createdAt: date })
+    await assert.rejects(
+      () => writer.addRow({ name: 'Bad', createdAt: new Date(Number.NaN) }),
+      InvalidArgumentsException
+    )
+    await writer.close()
+    assert.equal(writer.toString(), 'name,createdAt\nAda,2024-02-29T13:45:00.000Z\n')
+
+    // Styling & sheet layout options are rejected on CSV writers just like sheetName.
+    assert.throws(
+      () => SimpleSpreadsheetWriter.toMemory({ columnWidths: [20] }),
+      InvalidArgumentsException
+    )
+    assert.throws(
+      () => SimpleSpreadsheetWriter.toMemory({ freezeHeaderRow: true }),
+      InvalidArgumentsException
+    )
+    assert.throws(
+      () => SimpleSpreadsheetWriter.toMemory({ headerStyle: { bold: true } }),
+      InvalidArgumentsException
+    )
+    assert.throws(
+      () => SimpleSpreadsheetWriter.toMemory().setHeaderStyle({ bold: true }),
+      InvalidArgumentsException
+    )
+    await assert.rejects(
+      () => SimpleSpreadsheetWriter.toMemory().addRow(['Ada'], { style: { bold: true } }),
+      InvalidArgumentsException
+    )
+    await assert.rejects(
+      () => SimpleSpreadsheetWriter.toMemory().addRows([], { style: { bold: true } }),
+      InvalidArgumentsException
+    )
+  })
 })

@@ -116,30 +116,49 @@ export default class ExportsController {
   async index({ response }: HttpContext) {
     SimpleSpreadsheetWriter.streamDownload(response, 'clients.xlsx', streamRows(), {
       driver: xlsxDriver(),
-      headers: ['name', 'email'],
+      headers: ['name', 'email', 'created_at'],
       sheetName: 'Clients',
+      columnWidths: [24, 32, 20],
+      freezeHeaderRow: true,
+      headerStyle: { bold: true, backgroundColor: '#1E293B', fontColor: '#FFFFFF' },
     })
   }
 }
 ```
 
-Numbers and booleans keep their type, and text goes through `formulaHandling`, which escapes by
-default. No formula cell is ever written. The writer refuses NUL bytes in headers and cells because the
-reader rejects them.
+Numbers, booleans, and `Date` instances keep their native Excel types (`Date` values become Excel
+1900-calendar date serials formatted as `yyyy-mm-dd` for UTC midnight or `yyyy-mm-dd hh:mm:ss` for
+timestamps, round-tripping back to matching ISO-8601 strings on read; invalid or out-of-range dates
+outside `1900-01-01..9999-12-31` throw `InvalidArgumentsException`). Text goes through
+`formulaHandling`, which escapes by default. No formula cell is ever written. The writer refuses NUL
+bytes in headers and cells because the reader rejects them.
 
-For several sheets, use a writer:
+For several sheets with per-sheet widths, freeze panes, and declarative styling, use a writer:
 
 ```ts
 const writer = SimpleSpreadsheetWriter.toFile('/tmp/report.xlsx', {
   driver: xlsxDriver(),
   sheetName: 'Clients',
-})
+  columnWidths: [24, 32],
+  freezeHeaderRow: true,
+}).setHeaderStyle({ bold: true, backgroundColor: '#F1F5F9' })
+
 writer.nameCurrentSheet('Active Clients')
 await writer.addRows(clients)
-await writer.addNewSheet('Contacts')
-await writer.addRows(contacts)
+await writer.addNewSheet('Contacts', {
+  columnWidths: { 1: 28, 2: 20 },
+  freezeHeaderRow: true,
+  headerStyle: { bold: true },
+})
+await writer.addRows(contacts, { style: { wrapText: true } })
 await writer.close()
 ```
+
+Plain unstyled workbooks without `Date` cells omit `xl/styles.xml`. When dates or styles are used,
+unique `<cellXfs>` entries are deduplicated and bounded at `1,024` distinct styles per workbook.
+Style and sheet-layout options (`columnWidths`, `freezeHeaderRow`, `headerStyle`,
+`setHeaderStyle()`, and per-row `style`) are `.xlsx`-only and throw `InvalidArgumentsException` on
+CSV writers.
 
 Characters Excel forbids in a sheet name become `_`, and names are cut to 31 characters. A workbook is
 only complete after `close()`, so `toBuffer()` throws before it. Use `toBuffer()` for workbook bytes.
@@ -175,5 +194,6 @@ of other sheets.
 
 ## Not supported
 
-Legacy `.xls`, `.ods`, macros, password-protected workbooks, images, charts, pivot tables and cell
-formatting.
+Legacy `.xls`, `.ods`, macros, password-protected workbooks, formula evaluation, images, charts,
+pivot tables, and reading visual cell formatting from `.xlsx` (declarative write-side header/row
+styles, number formats, column widths and header freeze panes are supported on export).

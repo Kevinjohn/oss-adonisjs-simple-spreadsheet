@@ -36,7 +36,44 @@ export interface SpreadsheetLimits {
 }
 
 /** Raw cell types accepted when serialising rows. */
-export type CsvCellInput = string | number | boolean | null | undefined
+export type CsvCellInput = string | number | boolean | Date | null | undefined
+
+/** Declarative cell and row formatting options for `.xlsx` exports. */
+export interface SpreadsheetCellStyle {
+  /** Bold font weight. */
+  bold?: boolean
+  /** Italic font style. */
+  italic?: boolean
+  /** 6-digit hex RGB font color (optional leading `#`, for example `'#FFFFFF'` or `'1E293B'`). */
+  fontColor?: string
+  /** 6-digit hex RGB solid fill background color (optional leading `#`). */
+  backgroundColor?: string
+  /** Wrap cell text onto multiple lines. */
+  wrapText?: boolean
+  /** Horizontal cell alignment. */
+  align?: 'left' | 'center' | 'right'
+  /** Optional simple Excel number format code (for example `'#,##0.00'` or `'0.0%'`). */
+  numFmt?: string
+}
+
+/** Per-sheet layout and header styling options for `.xlsx` exports. */
+export interface SpreadsheetSheetOptions {
+  /**
+   * Column widths in Excel character units (`1..255`). Accepts either a 0-based array
+   * (`[20, undefined, 30]`) or a 1-based column-index map (`{ 1: 20, 3: 30 }`).
+   */
+  columnWidths?: readonly (number | undefined)[] | Readonly<Record<number, number>>
+  /** Freeze row 1 (`ySplit="1"`, `topLeftCell="A2"`) so headers stay visible while scrolling. */
+  freezeHeaderRow?: boolean
+  /** Declarative style applied to the sheet's header row. */
+  headerStyle?: SpreadsheetCellStyle
+}
+
+/** Optional per-row write options accepted by `addRow()` and `addRows()`. */
+export interface SpreadsheetRowWriteOptions {
+  /** Declarative style applied to cells in this row (`.xlsx` only). */
+  style?: SpreadsheetCellStyle
+}
 
 /** Input shape accepted by `SimpleSpreadsheetReader` and `CsvImporter`. */
 export type CsvSourceInput =
@@ -104,7 +141,7 @@ export interface CsvReaderOptions {
 }
 
 /** Options for `SimpleSpreadsheetWriter`. */
-export interface CsvWriterOptions {
+export interface CsvWriterOptions extends SpreadsheetSheetOptions {
   /** File format driver, such as `xlsxDriver()` from the `./xlsx` entry point. Defaults to CSV. */
   driver?: TabularFormatDriver
   /**
@@ -120,6 +157,20 @@ export interface CsvWriterOptions {
   lineEnding?: '\r\n' | '\n'
   /** Formula protection when writing cells. Defaults to `'escape'`. */
   formulaHandling?: FormulaHandling
+}
+
+/** Resolved options passed to `TabularFormatDriver.createEncoder()`. */
+export interface TabularEncoderOptions extends SpreadsheetSheetOptions {
+  /** Name of the first sheet. */
+  sheetName: string
+  /** Single-character field delimiter for delimited formats. */
+  delimiter: string
+  /** Whether to emit a leading UTF-8 BOM for text formats. */
+  bom: boolean
+  /** Line terminator for text formats. */
+  lineEnding: '\r\n' | '\n'
+  /** Formula handling strategy for written cells. */
+  formulaHandling: FormulaHandling
 }
 
 /** Options for pull-driven streams (`toReadable` and `streamDownload`). */
@@ -145,6 +196,8 @@ export interface TabularRowContext {
   rowNumber: number
   /** Column names, when a header row is known. */
   columns?: readonly string[]
+  /** Optional declarative style applied to cells in this row (`.xlsx` only). */
+  style?: SpreadsheetCellStyle
 }
 
 /**
@@ -152,6 +205,14 @@ export interface TabularRowContext {
  * belong to the writer from then on, so an encoder must not reuse their buffer.
  */
 export interface TabularEncoder {
+  /**
+   * Whether this encoder supports declarative cell/header styles and sheet layout options
+   * (`columnWidths`, `freezeHeaderRow`, `headerStyle`, per-row `style`). Absent or `false` on
+   * plain text formats such as CSV, for which the writer rejects those options.
+   */
+  readonly supportsStyling?: boolean
+  /** Validates a declarative cell style eagerly when styling is supported. */
+  validateStyle?(style: SpreadsheetCellStyle): void
   /**
    * Encodes one row. The encoder applies `formulaHandling` to every text cell itself, with
    * `applyFormulaHandling()`: the writer passes cells on unchecked. It must be unchanged after it
@@ -162,7 +223,7 @@ export interface TabularEncoder {
    * Ends the current sheet and starts another. Absent for formats without sheets, for which the
    * writer refuses both `addNewSheet()` and the `sheetName` option.
    */
-  addSheet?(name: string): string | Uint8Array
+  addSheet?(name: string, options?: SpreadsheetSheetOptions): string | Uint8Array
   /**
    * Renames the currently active sheet. Absent for formats without sheets, for which the writer
    * refuses `nameCurrentSheet()`.
@@ -189,7 +250,7 @@ export interface TabularFormatDriver {
    */
   getSheetNames?(source: CsvSourceInput, limits?: SpreadsheetLimits): Promise<string[]>
   /** Starts one output file. */
-  createEncoder(options: Required<Omit<CsvWriterOptions, 'driver'>>): TabularEncoder
+  createEncoder(options: TabularEncoderOptions): TabularEncoder
 }
 
 /** Minimal HTTP response interface compatible with AdonisJS `HttpContext['response']`. */
