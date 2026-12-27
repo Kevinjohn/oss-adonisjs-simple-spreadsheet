@@ -2,6 +2,7 @@ import { test } from '@japa/runner'
 import {
   SimpleSpreadsheetReader,
   SimpleSpreadsheetWriter,
+  buildXlsxTemplate,
   defineImporter,
   type ClassifyDecision,
   type CsvImporter,
@@ -9,19 +10,26 @@ import {
   type FormulaHandling,
   type ImporterPreview,
   type MappedHeaders,
+  type XlsxTemplateFile,
 } from '../index.ts'
 import type {
   FormulaHandling as SubpathFormulaHandling,
   MappedHeaders as SubpathMappedHeaders,
+  XlsxTemplateFile as SubpathXlsxTemplateFile,
 } from '../src/types.ts'
 
 test.group('public types', () => {
   test('root and subpath type exports stay structurally aligned', ({ expectTypeOf }) => {
     expectTypeOf<FormulaHandling>().toEqualTypeOf<SubpathFormulaHandling>()
     expectTypeOf<MappedHeaders<'name'>>().toEqualTypeOf<SubpathMappedHeaders<'name'>>()
-    expectTypeOf(SimpleSpreadsheetReader.fromString('a\n1\n').toArray()).toEqualTypeOf<
-      Promise<CsvRowRecord[]>
-    >()
+    expectTypeOf<XlsxTemplateFile>().toEqualTypeOf<SubpathXlsxTemplateFile>()
+    const reader = SimpleSpreadsheetReader.fromString('a\n1\n')
+      .headerOnRow(1)
+      .formatHeadersUsing((header) => header.toLowerCase())
+    expectTypeOf(reader.toArray).returns.toEqualTypeOf<Promise<CsvRowRecord[]>>()
+    expectTypeOf(reader.chunks).returns.toEqualTypeOf<AsyncGenerator<CsvRowRecord[]>>()
+    expectTypeOf(reader.getOriginalHeaders).returns.toEqualTypeOf<Promise<string[]>>()
+    expectTypeOf(reader.hasSheet).returns.toEqualTypeOf<Promise<boolean>>()
     expectTypeOf<ClassifyDecision<string>>().toEqualTypeOf<
       | { kind: 'create'; value: string; label?: string }
       | { kind: 'skip'; reason: string; label?: string }
@@ -29,6 +37,7 @@ test.group('public types', () => {
     >()
 
     const importer = defineImporter({
+      headerOnRow: 1,
       columns: { name: { required: true } },
     })
     expectTypeOf(importer).toMatchTypeOf<
@@ -39,9 +48,14 @@ test.group('public types', () => {
         undefined
       >
     >()
-    expectTypeOf(importer.preview('name\nAda\n', undefined)).toEqualTypeOf<
-      Promise<ImporterPreview>
-    >()
-    expectTypeOf(SimpleSpreadsheetWriter.toMemory().toBuffer()).toEqualTypeOf<Buffer>()
+    expectTypeOf(importer.preview).returns.toEqualTypeOf<Promise<ImporterPreview>>()
+    expectTypeOf(importer.buildXlsxTemplate).returns.toEqualTypeOf<Promise<XlsxTemplateFile>>()
+    expectTypeOf(buildXlsxTemplate).returns.toEqualTypeOf<Promise<XlsxTemplateFile>>()
+    const writer = SimpleSpreadsheetWriter.toMemory().noHeaderRow()
+    expectTypeOf(writer.toBuffer).returns.toEqualTypeOf<Buffer>()
+    expectTypeOf(writer[Symbol.asyncDispose]).returns.toEqualTypeOf<Promise<void>>()
+    expectTypeOf(
+      SimpleSpreadsheetWriter.toReadable([], { noHeaderRow: true })
+    ).toMatchTypeOf<NodeJS.ReadableStream>()
   })
 })

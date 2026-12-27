@@ -148,6 +148,19 @@ export class XlsxEncoder implements TabularEncoder {
     return this.#take()
   }
 
+  renameCurrentSheet(rawName: string): void {
+    const name = sanitizeSheetName(rawName)
+    const currentIndex = this.#sheetNames.length - 1
+    if (
+      this.#sheetNames.some(
+        (other, index) => index !== currentIndex && other.toLowerCase() === name.toLowerCase()
+      )
+    ) {
+      throw new InvalidArgumentsException(`Invalid sheet name: "${name}" is already used.`)
+    }
+    this.#sheetNames[currentIndex] = name
+  }
+
   finish(): Buffer {
     this.#endSheet()
     const sheets = this.#sheetNames.map((name, index) => ({ name: escapeXml(name), id: index + 1 }))

@@ -1,6 +1,10 @@
 import { InvalidArgumentsException } from '@adonisjs/core/exceptions'
 import { csvDriver } from './csv_driver.ts'
-import { assertValidDelimiter, resolveSpreadsheetLimits } from './csv_parser.ts'
+import {
+  assertValidDelimiter,
+  assertValidHeaderOnRow,
+  resolveSpreadsheetLimits,
+} from './csv_parser.ts'
 import { E_SPREADSHEET_HEADERS, E_SPREADSHEET_MALFORMED } from './errors.ts'
 import { assertValidFormulaHandling, readCell } from './formula_protection.ts'
 import { normalizeCsvSource } from './source.ts'
@@ -81,11 +85,13 @@ export class SimpleSpreadsheetReader {
   #driver: TabularFormatDriver
   #sheet: number | string | undefined
   #delimiter: string
+  #headerOnRow: number | undefined
   #limits: SpreadsheetLimits
   #formulaHandling: FormulaHandling
   #headerMode: 'read' | 'skip' | 'none' = 'read'
   #customHeaders: string[] | null = null
   #shouldNormalizeHeaders = false
+  #headerFormatter: ((header: string) => string) | null = null
   #shouldTrimValues = false
   #skipCount = 0
   #takeCount: number | null = null
@@ -96,6 +102,9 @@ export class SimpleSpreadsheetReader {
     this.#driver = options.driver ?? csvDriver
     this.#delimiter = options.delimiter ?? ','
     assertValidDelimiter(this.#delimiter)
+    if (options.headerOnRow !== undefined) {
+      this.#headerOnRow = assertValidHeaderOnRow(options.headerOnRow)
+    }
     this.#limits = options.limits ? { ...options.limits } : {}
     resolveSpreadsheetLimits(this.#limits)
     this.#formulaHandling = options.formulaHandling ?? 'allow'
@@ -268,8 +277,48 @@ export class SimpleSpreadsheetReader {
   }
 
   /**
+   * Reports whether the workbook contains a worksheet with this exact name. Throws
+   * `InvalidArgumentsException` on formats without sheets (such as CSV). Consumes the source, so
+   * follow it with `rows()` only on a replayable source (not `fromStream()`).
+   *
+   * @example
+   * ```ts
+   * if (await reader.hasSheet('Clients')) {
+   *   reader.fromSheetName('Clients')
+   * }
+   * ```
+   */
+  async hasSheet(name: string): Promise<boolean> {
+    if (typeof name !== 'string') {
+      throw new InvalidArgumentsException('Invalid sheet name: expected a string.')
+    }
+    const sheets = await this.getSheetNames()
+    if (name.length === 0) return false
+    return sheets.includes(name)
+  }
+
+  /**
+   * Reads the header row from a 1-based physical row number, discarding earlier preamble rows.
+   * Preamble rows remain subject to byte, column, decompression and preamble bounds, and are
+   * excluded from `limits.maxRows`. Cannot be combined with `noHeaderRow()`.
+   *
+   * @example
+   * ```ts
+   * reader.headerOnRow(3)
+   * ```
+   */
+  headerOnRow(row: number): this {
+    assertValidHeaderOnRow(row)
+    if (this.#headerMode === 'none') {
+      throw new InvalidArgumentsException('Cannot combine headerOnRow() with noHeaderRow().')
+    }
+    this.#headerOnRow = row
+    return this
+  }
+
+  /**
    * Treats the first row as data rather than headers (keys become `'0'`, `'1'`, … unless
-   * `useHeaders()` is supplied).
+   * `useHeaders()` is supplied). Cannot be combined with `headerOnRow()`.
    *
    * @example
    * ```ts
@@ -277,6 +326,9 @@ export class SimpleSpreadsheetReader {
    * ```
    */
   noHeaderRow(): this {
+    if (this.#headerOnRow !== undefined) {
+      throw new InvalidArgumentsException('Cannot combine headerOnRow() with noHeaderRow().')
+    }
     this.#headerMode = 'none'
     return this
   }
@@ -327,6 +379,24 @@ export class SimpleSpreadsheetReader {
    */
   normalizeHeaders(): this {
     this.#shouldNormalizeHeaders = true
+    return this
+  }
+
+  /**
+   * Applies a custom formatter to every header name after formula checks, trimming and (if
+   * enabled) `normalizeHeaders()`. Applies consistently to file headers and `useHeaders()`, with
+   * duplicate-header detection running after formatting.
+   *
+   * @example
+   * ```ts
+   * reader.formatHeadersUsing((header) => header.toLowerCase())
+   * ```
+   */
+  formatHeadersUsing(formatter: (header: string) => string): this {
+    if (typeof formatter !== 'function') {
+      throw new InvalidArgumentsException('Invalid header formatter: expected a function.')
+    }
+    this.#headerFormatter = formatter
     return this
   }
 
@@ -417,7 +487,30 @@ export class SimpleSpreadsheetReader {
       limits: resolveSpreadsheetLimits(this.#limits),
       sheet: this.#sheet,
       countFirstRowAsHeader,
+      headerOnRow: this.#headerOnRow,
     })
+  }
+
+  #formatHeaderName(raw: string): string {
+    let header = this.#shouldNormalizeHeaders ? normalizeHeader(raw) : raw.trim()
+    if (this.#headerFormatter) header = this.#headerFormatter(header)
+    return header
+  }
+
+  #resolveCustomHeaders(): string[] {
+    const resolved: string[] = []
+    const seen = new Set<string>()
+    for (const raw of this.#customHeaders!) {
+      const header = this.#formatHeaderName(raw)
+      if (header.length > 0) {
+        if (seen.has(header)) {
+          throw new E_SPREADSHEET_HEADERS(`Duplicate header column "${header}" in header row.`)
+        }
+        seen.add(header)
+      }
+      resolved.push(header)
+    }
+    return resolved
   }
 
   #parseHeaderCells(record: RawTabularRecord): string[] {
@@ -425,7 +518,7 @@ export class SimpleSpreadsheetReader {
     const seen = new Set<string>()
     for (const index of record.cells.keys()) {
       const checked = readCell(record, index, this.#formulaHandling, `header[${index}]`)
-      const header = this.#shouldNormalizeHeaders ? normalizeHeader(checked) : checked.trim()
+      const header = this.#formatHeaderName(checked)
       if (header.length > 0) {
         if (seen.has(header)) {
           throw new E_SPREADSHEET_HEADERS(`Duplicate header column "${header}" in header row.`)
@@ -466,19 +559,24 @@ export class SimpleSpreadsheetReader {
    */
   async *rows(): AsyncGenerator<CsvRowRecord> {
     const hasFileHeader = this.#headerMode !== 'none'
+    const headerOnRow = this.#headerOnRow
     const stream = this.#read(hasFileHeader)
 
-    let headers: string[] | null = this.#customHeaders
-      ? this.#customHeaders.map((raw) =>
-          this.#shouldNormalizeHeaders ? normalizeHeader(raw) : raw.trim()
-        )
-      : null
+    let headers: string[] | null = this.#customHeaders ? this.#resolveCustomHeaders() : null
     let consumedFirst = false
     let skipped = 0
     let yielded = 0
 
     for await (const record of stream) {
       if (!consumedFirst) {
+        if (headerOnRow !== undefined) {
+          if (record.rowNumber < headerOnRow) continue
+          if (record.rowNumber !== headerOnRow) {
+            throw new E_SPREADSHEET_HEADERS(
+              `Expected header row on row ${headerOnRow}, but row ${headerOnRow} is missing or blank.`
+            )
+          }
+        }
         consumedFirst = true
         if (hasFileHeader) {
           if (this.#headerMode === 'read' && !headers) {
@@ -526,6 +624,44 @@ export class SimpleSpreadsheetReader {
         break
       }
     }
+
+    if (!consumedFirst && headerOnRow !== undefined) {
+      throw new E_SPREADSHEET_HEADERS(
+        `Expected header row on row ${headerOnRow}, but the spreadsheet ended before row ${headerOnRow}.`
+      )
+    }
+  }
+
+  async *#iterateChunks(size: number): AsyncGenerator<CsvRowRecord[]> {
+    let batch: CsvRowRecord[] = []
+    for await (const row of this.rows()) {
+      batch.push(row)
+      if (batch.length === size) {
+        yield batch
+        batch = []
+      }
+    }
+    if (batch.length > 0) {
+      yield batch
+    }
+  }
+
+  /**
+   * Lazily yields parsed rows grouped into batches of up to `size` rows. Never yields an empty
+   * array, and closes the underlying stream cleanly if iteration stops early.
+   *
+   * @example
+   * ```ts
+   * for await (const batch of reader.chunks(100)) {
+   *   await Client.createMany(batch.map((row) => row.data))
+   * }
+   * ```
+   */
+  chunks(size: number): AsyncGenerator<CsvRowRecord[]> {
+    if (!Number.isSafeInteger(size) || size < 1) {
+      throw new InvalidArgumentsException('Invalid chunk size: expected a safe integer >= 1.')
+    }
+    return this.#iterateChunks(size)
   }
 
   /**
@@ -545,7 +681,9 @@ export class SimpleSpreadsheetReader {
   }
 
   /**
-   * Reads only the header row without consuming the rest of the stream.
+   * Reads only the header row without consuming the rest of the stream. Returns formatted custom
+   * headers when `useHeaders()` is set, or `[]` when `noHeaderRow()` is enabled without custom
+   * headers.
    *
    * @example
    * ```ts
@@ -554,12 +692,40 @@ export class SimpleSpreadsheetReader {
    */
   async getHeaders(): Promise<string[]> {
     if (this.#customHeaders) {
-      return this.#customHeaders.map((raw) =>
-        this.#shouldNormalizeHeaders ? normalizeHeader(raw) : raw.trim()
-      )
+      return this.#resolveCustomHeaders()
     }
+    return this.getOriginalHeaders()
+  }
+
+  /**
+   * Always reads and returns the header row from the file itself, even when `useHeaders()` is
+   * configured. Respects `headerOnRow()`, `normalizeHeaders()`, `formatHeadersUsing()` and
+   * `formulaHandling()`. Returns `[]` when `noHeaderRow()` is enabled or when an input without
+   * `headerOnRow()` is empty.
+   *
+   * @example
+   * ```ts
+   * const original = await reader.useHeaders(['name', 'email']).getOriginalHeaders()
+   * ```
+   */
+  async getOriginalHeaders(): Promise<string[]> {
+    if (this.#headerMode === 'none') return []
+    const headerOnRow = this.#headerOnRow
     for await (const record of this.#read(true)) {
+      if (headerOnRow !== undefined) {
+        if (record.rowNumber < headerOnRow) continue
+        if (record.rowNumber !== headerOnRow) {
+          throw new E_SPREADSHEET_HEADERS(
+            `Expected header row on row ${headerOnRow}, but row ${headerOnRow} is missing or blank.`
+          )
+        }
+      }
       return this.#parseHeaderCells(record)
+    }
+    if (headerOnRow !== undefined) {
+      throw new E_SPREADSHEET_HEADERS(
+        `Expected header row on row ${headerOnRow}, but the spreadsheet ended before row ${headerOnRow}.`
+      )
     }
     return []
   }

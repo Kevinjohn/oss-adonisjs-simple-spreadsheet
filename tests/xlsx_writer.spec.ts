@@ -295,4 +295,81 @@ test.group('xlsx writer', () => {
     const write = () => buffer(SimpleSpreadsheetWriter.toReadable([['a', 1]], { driver }))
     assert.deepEqual(await write(), await write())
   })
+
+  test('supports noHeaderRow() across sheets, nameCurrentSheet() and Symbol.asyncDispose', async ({
+    assert,
+    fs,
+  }) => {
+    const writer = toMemory().noHeaderRow().nameCurrentSheet('Clients')
+    await writer.addRow({ name: 'Ada', role: 'Admin' })
+    await writer.addRow({ role: 'User', name: 'Grace' })
+    // Renaming the active sheet again (including changing case) succeeds.
+    writer.nameCurrentSheet('clients')
+    await writer.addNewSheet('Contacts')
+    writer.nameCurrentSheet('People')
+    await writer.addRow({ email: 'ops@acme.example', phone: '123' })
+    await writer.addRow({ phone: '456', email: 'info@acme.example' })
+    // Rejects renaming to another existing sheet's name (case-insensitively) and invalid names.
+    assert.throws(() => writer.nameCurrentSheet('CLIENTS'), InvalidArgumentsException)
+    assert.throws(() => writer.nameCurrentSheet('   '), InvalidArgumentsException)
+    await writer.close()
+
+    assert.throws(() => writer.nameCurrentSheet('Late'), E_SPREADSHEET_WRITER_STATE)
+
+    const reader = open(writer.toBuffer())
+    assert.deepEqual(await reader.getSheetNames(), ['clients', 'People'])
+    const firstSheet = await open(writer.toBuffer())
+      .fromSheetName('clients')
+      .noHeaderRow()
+      .toArray()
+    assert.deepEqual(
+      firstSheet.map((row) => [row.data['0'], row.data['1']]),
+      [
+        ['Ada', 'Admin'],
+        ['Grace', 'User'],
+      ]
+    )
+    const secondSheet = await open(writer.toBuffer())
+      .fromSheetName('People')
+      .noHeaderRow()
+      .toArray()
+    assert.deepEqual(
+      secondSheet.map((row) => [row.data['0'], row.data['1']]),
+      [
+        ['ops@acme.example', '123'],
+        ['info@acme.example', '456'],
+      ]
+    )
+
+    // Concurrent nameCurrentSheet() while a write is draining throws E_SPREADSHEET_WRITER_STATE.
+    const slow = new Writable({
+      highWaterMark: 1,
+      write(_chunk, _encoding, done) {
+        setImmediate(done)
+      },
+    })
+    const concurrent = SimpleSpreadsheetWriter.toWritable(slow, { driver })
+    const bigRow = ['x'.repeat(20_000), 'y'.repeat(20_000), 'z'.repeat(20_000), 'w'.repeat(20_000)]
+    const pending = concurrent.addRow(bigRow)
+    assert.throws(() => concurrent.nameCurrentSheet('Busy'), E_SPREADSHEET_WRITER_STATE)
+    await pending
+    await concurrent.close()
+
+    // await using (Symbol.asyncDispose) finalizes an .xlsx file cleanly.
+    await fs.mkdir('.')
+    const path = join(fs.basePath, 'disposed.xlsx')
+    {
+      await using fileWriter = SimpleSpreadsheetWriter.toFile(path, { driver }).nameCurrentSheet(
+        'Export'
+      )
+      await fileWriter.addRow({ name: 'Ada' })
+    }
+    const readBack = open(await readFile(path))
+    assert.deepEqual(await readBack.getSheetNames(), ['Export'])
+    const disposedRows = await readBack.toArray()
+    assert.deepEqual(
+      disposedRows.map((r) => r.data.name),
+      ['Ada']
+    )
+  })
 })

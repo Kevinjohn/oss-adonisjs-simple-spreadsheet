@@ -440,4 +440,241 @@ test.group('SimpleSpreadsheetReader & CSV parser', () => {
       E_SPREADSHEET_MALFORMED
     )
   })
+
+  test('headerOnRow discards preamble rows, enforces missing/blank row errors and respects limits', async ({
+    assert,
+  }) => {
+    const csv =
+      'Monthly Report\n\nGenerated 2026-01-01\nFull Name,Email\nAda,ada@example.com\nGrace,grace@example.com\n'
+    const reader = SimpleSpreadsheetReader.fromString(csv)
+      .headerOnRow(4)
+      .normalizeHeaders()
+      .limits({ maxRows: 2 })
+
+    assert.deepEqual(await reader.getHeaders(), ['full_name', 'email'])
+    assert.deepEqual(await reader.getOriginalHeaders(), ['full_name', 'email'])
+    const rows = await reader.toArray()
+    assert.equal(rows.length, 2)
+    assert.equal(rows[0].rowNumber, 5)
+    assert.equal(rows[0].data.full_name, 'Ada')
+    assert.equal(rows[1].rowNumber, 6)
+    assert.equal(rows[1].data.full_name, 'Grace')
+
+    // Constructor option + skip + take + skipHeaderRow + useHeaders.
+    const skipped = await SimpleSpreadsheetReader.fromString(csv, { headerOnRow: 4 })
+      .skipHeaderRow()
+      .useHeaders(['name', 'contact'])
+      .skip(1)
+      .take(1)
+      .toArray()
+    assert.equal(skipped.length, 1)
+    assert.equal(skipped[0].rowNumber, 6)
+    assert.equal(skipped[0].data.name, 'Grace')
+    assert.equal(skipped[0].data.contact, 'grace@example.com')
+
+    // maxRows still applies to data rows after headerOnRow.
+    await assert.rejects(
+      () => SimpleSpreadsheetReader.fromString(csv).headerOnRow(4).limits({ maxRows: 1 }).toArray(),
+      E_SPREADSHEET_TOO_LARGE
+    )
+
+    // Preamble still enforces maxColumns and preamble cap.
+    await assert.rejects(
+      () =>
+        SimpleSpreadsheetReader.fromString('a,b,c\nname\nAda\n')
+          .headerOnRow(2)
+          .limits({ maxColumns: 2 })
+          .toArray(),
+      E_SPREADSHEET_TOO_LARGE
+    )
+    await assert.rejects(
+      () =>
+        SimpleSpreadsheetReader.fromString('a\n')
+          .headerOnRow(1_002)
+          .limits({ maxRows: 5 })
+          .toArray(),
+      E_SPREADSHEET_TOO_LARGE
+    )
+
+    // Blank row at headerOnRow throws E_SPREADSHEET_HEADERS.
+    await assert.rejects(
+      () =>
+        SimpleSpreadsheetReader.fromString('Banner\n\nname,email\nAda,a@b.c\n')
+          .headerOnRow(2)
+          .toArray(),
+      E_SPREADSHEET_HEADERS
+    )
+    await assert.rejects(
+      () =>
+        SimpleSpreadsheetReader.fromString('Banner\n\nname,email\nAda,a@b.c\n')
+          .headerOnRow(2)
+          .getHeaders(),
+      E_SPREADSHEET_HEADERS
+    )
+
+    // Stream ending before headerOnRow throws E_SPREADSHEET_HEADERS.
+    await assert.rejects(
+      () => SimpleSpreadsheetReader.fromString('Only one line\n').headerOnRow(3).toArray(),
+      E_SPREADSHEET_HEADERS
+    )
+    await assert.rejects(
+      () =>
+        SimpleSpreadsheetReader.fromString('Only one line\n').headerOnRow(3).getOriginalHeaders(),
+      E_SPREADSHEET_HEADERS
+    )
+
+    // Custom driver that does not pre-filter preamble rows still works in SimpleSpreadsheetReader.
+    const customDriver = {
+      extension: '.custom',
+      contentType: 'text/plain',
+      async *read() {
+        yield { rowNumber: 1, cells: ['banner'] }
+        yield { rowNumber: 2, cells: ['name'] }
+        yield { rowNumber: 3, cells: ['Ada'] }
+      },
+      createEncoder() {
+        throw new Error('unused')
+      },
+    }
+    const fromCustom = SimpleSpreadsheetReader.fromString('', { driver: customDriver }).headerOnRow(
+      2
+    )
+    assert.deepEqual(await fromCustom.getOriginalHeaders(), ['name'])
+    const customRows = await fromCustom.toArray()
+    assert.equal(customRows.length, 1)
+    assert.equal(customRows[0].data.name, 'Ada')
+
+    // Validation & noHeaderRow incompatibility.
+    assert.throws(
+      () => SimpleSpreadsheetReader.fromString('a').headerOnRow(0),
+      InvalidArgumentsException
+    )
+    assert.throws(
+      () => SimpleSpreadsheetReader.fromString('a').headerOnRow(1.5),
+      InvalidArgumentsException
+    )
+    assert.throws(
+      () => SimpleSpreadsheetReader.fromString('a', { headerOnRow: -1 }),
+      InvalidArgumentsException
+    )
+    assert.throws(
+      () => SimpleSpreadsheetReader.fromString('a').headerOnRow(2).noHeaderRow(),
+      InvalidArgumentsException
+    )
+    assert.throws(
+      () => SimpleSpreadsheetReader.fromString('a').noHeaderRow().headerOnRow(2),
+      InvalidArgumentsException
+    )
+  })
+
+  test('formatHeadersUsing, getOriginalHeaders, hasSheet refusal and chunks()', async ({
+    assert,
+  }) => {
+    const csv =
+      '  First Name , Email \nAda,ada@example.com\nGrace,grace@example.com\nLinus,linus@example.com\n'
+
+    // formatHeadersUsing runs after trim/normalizeHeaders and catches post-format duplicates.
+    const formatted = SimpleSpreadsheetReader.fromString(csv)
+      .normalizeHeaders()
+      .formatHeadersUsing((header) => `col_${header}`)
+    assert.deepEqual(await formatted.getHeaders(), ['col_first_name', 'col_email'])
+    const formattedRows = await formatted.toArray()
+    assert.equal(formattedRows[0].data.col_first_name, 'Ada')
+
+    // Colliding formatted headers throw E_SPREADSHEET_HEADERS for both file and useHeaders().
+    await assert.rejects(
+      () =>
+        SimpleSpreadsheetReader.fromString('A,B\n1,2\n')
+          .formatHeadersUsing(() => 'same')
+          .toArray(),
+      E_SPREADSHEET_HEADERS
+    )
+    await assert.rejects(
+      () =>
+        SimpleSpreadsheetReader.fromString('A,B\n1,2\n')
+          .useHeaders(['First', 'Second'])
+          .formatHeadersUsing(() => 'same')
+          .getHeaders(),
+      E_SPREADSHEET_HEADERS
+    )
+    assert.throws(
+      () => SimpleSpreadsheetReader.fromString('a').formatHeadersUsing('nope' as never),
+      InvalidArgumentsException
+    )
+
+    // getOriginalHeaders returns file headers even when useHeaders() is set, and [] under noHeaderRow().
+    const withCustom = SimpleSpreadsheetReader.fromString(csv)
+      .normalizeHeaders()
+      .formatHeadersUsing((h) => h.toUpperCase())
+      .useHeaders(['a', 'b'])
+    assert.deepEqual(await withCustom.getHeaders(), ['A', 'B'])
+    assert.deepEqual(await withCustom.getOriginalHeaders(), ['FIRST_NAME', 'EMAIL'])
+    assert.deepEqual(
+      await SimpleSpreadsheetReader.fromString(csv).noHeaderRow().getOriginalHeaders(),
+      []
+    )
+    assert.deepEqual(await SimpleSpreadsheetReader.fromString(csv).noHeaderRow().getHeaders(), [])
+
+    // hasSheet rejects on CSV and rejects non-string names.
+    await assert.rejects(
+      () => SimpleSpreadsheetReader.fromString(csv).hasSheet('Sheet1'),
+      InvalidArgumentsException
+    )
+    await assert.rejects(
+      () => SimpleSpreadsheetReader.fromString(csv).hasSheet(123 as never),
+      InvalidArgumentsException
+    )
+
+    // chunks(size): exact multiple, remainder, size=1, empty input, early break cleanup.
+    const remainderBatches = []
+    for await (const batch of SimpleSpreadsheetReader.fromString(csv).chunks(2)) {
+      remainderBatches.push(batch.map((r) => r.rowNumber))
+    }
+    assert.deepEqual(remainderBatches, [[2, 3], [4]])
+
+    const exactBatches = []
+    for await (const batch of SimpleSpreadsheetReader.fromString('a\n1\n2\n3\n4\n').chunks(2)) {
+      exactBatches.push(batch.map((r) => r.data.a))
+    }
+    assert.deepEqual(exactBatches, [
+      ['1', '2'],
+      ['3', '4'],
+    ])
+
+    const singleBatches = []
+    for await (const batch of SimpleSpreadsheetReader.fromString('a\n1\n2\n').chunks(1)) {
+      singleBatches.push(batch.map((r) => r.data.a))
+    }
+    assert.deepEqual(singleBatches, [['1'], ['2']])
+
+    const emptyBatches = []
+    for await (const batch of SimpleSpreadsheetReader.fromString('a\n').chunks(2)) {
+      emptyBatches.push(batch)
+    }
+    assert.deepEqual(emptyBatches, [])
+
+    let cleanedUp = false
+    async function* trackedStream() {
+      try {
+        yield 'a\n1\n2\n3\n4\n'
+        yield '5\n6\n'
+      } finally {
+        cleanedUp = true
+      }
+    }
+    const stopped: string[][] = []
+    for await (const batch of SimpleSpreadsheetReader.fromStream(trackedStream()).chunks(2)) {
+      stopped.push(batch.map((r) => r.data.a))
+      break
+    }
+    assert.deepEqual(stopped, [['1', '2']])
+    assert.isTrue(cleanedUp)
+
+    for (const invalidSize of [0, -1, 1.5, Number.NaN]) {
+      assert.throws(
+        () => SimpleSpreadsheetReader.fromString('a\n1\n').chunks(invalidSize),
+        InvalidArgumentsException
+      )
+    }
+  })
 })
