@@ -17,6 +17,12 @@ import type {
   TabularReadOptions,
 } from '../types.ts'
 import {
+  type CellPosition,
+  MAX_SHEET_ROWS,
+  moveFormula,
+  parseCellReference,
+} from './cell_references.ts'
+import {
   type DateKind,
   classifyBuiltInFormat,
   classifyFormatCode,
@@ -24,10 +30,6 @@ import {
 } from './dates.ts'
 import { parseXml, readXml } from './xml.ts'
 import { ZipArchive } from './zip_reader.ts'
-
-/** Row and column counts of an Excel sheet. */
-export const MAX_SHEET_ROWS = 1_048_576
-export const MAX_SHEET_COLUMNS = 16_384
 
 /** Characters in one cell, by Excel's limit. */
 export const MAX_CELL_LENGTH = 32_767
@@ -234,14 +236,6 @@ async function readDateStyles({ archive, stylesPath }: Workbook): Promise<Array<
   return styles
 }
 
-function parseCellReference(reference: string): { column: number; row: number } | null {
-  const match = /^([A-Z]{1,3})([1-9]\d{0,6})$/.exec(reference)
-  if (!match) return null
-  let column = 0
-  for (const letter of match[1]) column = column * 26 + letter.charCodeAt(0) - 64
-  return column > MAX_SHEET_COLUMNS ? null : { column: column - 1, row: Number(match[2]) }
-}
-
 /** Turns worksheet XML events into records. */
 class SheetRecords {
   readonly #workbook: Workbook
@@ -251,6 +245,8 @@ class SheetRecords {
   #ready: RawTabularRecord[] = []
   #emittedCount = 0
   #expandedCharacters = 0
+  /** Formulas that later cells can refer to, by the index the file gives them. */
+  #sharedFormulas = new Map<string, { text: string; position: CellPosition }>()
 
   #rowNumber = 0
   #cells: string[] = []
@@ -261,6 +257,7 @@ class SheetRecords {
   #style = 0
   #value: string | null = null
   #formula: string | null = null
+  #sharedIndex: string | undefined
   #capturing: 'value' | 'text' | 'formula' | null = null
   #piece = ''
 
@@ -327,6 +324,7 @@ class SheetRecords {
     this.#style = Number(attributes.get('s') ?? 0)
     this.#value = null
     this.#formula = null
+    this.#sharedIndex = undefined
   }
 
   #readNumber(raw: string): string {
@@ -364,12 +362,24 @@ class SheetRecords {
     }
   }
 
+  /** Fills in a formula that was filled down: only the first cell of the group holds its text. */
+  #resolveSharedFormula(index: string): void {
+    const position = { column: this.#column, row: this.#rowNumber }
+    const shared = this.#sharedFormulas.get(index)
+    if (this.#formula) {
+      this.#sharedFormulas.set(index, { text: this.#formula, position })
+    } else if (shared) {
+      this.#formula = moveFormula(shared.text, shared.position, position)
+    }
+  }
+
   #closeCell(): void {
     // Some writers put an empty <v> in cells that have no value, or a formula with no result yet.
     if (this.#type !== 'str' && this.#type !== 'inlineStr' && this.#value?.trim() === '') {
       this.#value = null
     }
     const value = this.#value === null ? '' : this.#readValue(this.#value)
+    if (this.#sharedIndex !== undefined) this.#resolveSharedFormula(this.#sharedIndex)
     const cell = this.#formula === null ? value : `=${this.#formula}`
     if (cell === '') return
 
@@ -377,7 +387,7 @@ class SheetRecords {
     if (this.#column >= maxColumns) {
       throw this.#tooLarge(`Row ${this.#rowNumber} exceeds the ${maxColumns}-column limit.`)
     }
-    // One long shared string can be repeated by every cell, so count the text cells expand to.
+    // Every cell can repeat one long shared string or formula, so count the text cells expand to.
     this.#expandedCharacters += cell.length + (this.#formula === null ? 0 : value.length)
     if (this.#expandedCharacters > maxUncompressedBytes) {
       throw this.#tooLarge(`Cell text exceeds the ${maxUncompressedBytes}-character limit.`)
@@ -417,6 +427,7 @@ class SheetRecords {
     } else if (name === 'f' && parent === 'c') {
       this.#capturing = 'formula'
       this.#formula = ''
+      if (attributes.get('t') === 'shared') this.#sharedIndex = attributes.get('si')
     } else if (name === 'v' && parent === 'c') {
       this.#capturing = 'value'
       this.#value = ''

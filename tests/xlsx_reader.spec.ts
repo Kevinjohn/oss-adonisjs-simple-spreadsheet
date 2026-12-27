@@ -14,6 +14,7 @@ import {
 } from '../index.ts'
 import { resolveSpreadsheetLimits } from '../src/csv_parser.ts'
 import { xlsxDriver } from '../src/xlsx.ts'
+import { moveFormula } from '../src/xlsx/cell_references.ts'
 import { readXml } from '../src/xlsx/xml.ts'
 import { ZipArchive } from '../src/xlsx/zip_reader.ts'
 import {
@@ -389,6 +390,76 @@ test.group('xlsx reader', () => {
     assert.instanceOf(sharedError, E_SPREADSHEET_FORMULA)
   })
 
+  test('shows the full formula in cells it was filled into', async ({ assert }) => {
+    const bytes = buildWorkbook({
+      rows: `<row>${text('A1', 'a')}${text('B1', 'b')}${text('C1', 'c')}</row>
+        <row><c r="B2"><f t="shared" ref="B2:C3" si="0">A2*$A$2</f><v>1</v></c><c r="C2"><f t="shared" si="0"/><v>2</v></c></row>
+        <row><c r="A3"><f t="shared" si="7"/><v>5</v></c><c r="B3"><f t="shared" si="0"/><v>3</v></c><c r="C3"><f t="shared" si="0"/><v>4</v></c></row>
+        <row><c r="A4"><v>9</v></c><c r="B4"><f t="shared" si="0"/></c></row>`,
+    })
+    const valuesWith = async (formulaHandling: 'allow' | 'escape') => {
+      const rows = await SimpleSpreadsheetReader.fromBuffer(bytes, {
+        driver,
+        formulaHandling,
+      }).toArray()
+      return rows.map(({ data }) => Object.values(data))
+    }
+    assert.deepEqual(await valuesWith('escape'), [
+      ['', "'=A2*$A$2", "'=B2*$A$2"],
+      // Nothing in the file says what formula 7 is.
+      ["'=", "'=A3*$A$2", "'=B3*$A$2"],
+      ['9', "'=A4*$A$2", ''],
+    ])
+    assert.deepEqual(await valuesWith('allow'), [
+      ['', '1', '2'],
+      ['5', '3', '4'],
+      // Without a stored result, the formula is all there is to return.
+      ['9', '=A4*$A$2', ''],
+    ])
+  })
+
+  test('moves only the relative references of a filled formula', ({ assert }) => {
+    const cases: Array<[string, string]> = [
+      // Moved one column right and two rows down.
+      ['A1+$A1+A$1+$A$1', 'B3+$A3+B$1+$A$1'],
+      ['SUM(A1:Z9)', 'SUM(B3:AA11)'],
+      ['SUM(A:B,$A:B,1:3,$1:3)', 'SUM(B:C,$A:C,3:5,$1:5)'],
+      ['LOG10(A1)+ATAN2(A1,B1)', 'LOG10(B3)+ATAN2(B3,C3)'],
+      ['"A1 ""B1"" A1"&A1', '"A1 ""B1"" A1"&B3'],
+      ["'A1 it''s B1'!A1", "'A1 it''s B1'!B3"],
+      ['Q1!A1+Sheet1!A1:Sheet1!B2', 'Q1!B3+Sheet1!B3:Sheet1!C4'],
+      ['SUM(Jan:Mar!A1)', 'SUM(Jan:Mar!B3)'],
+      [
+        '[1]Data!A1+Sales[A1]+Sales[[#This Row],[B1]]*A1',
+        '[1]Data!B3+Sales[A1]+Sales[[#This Row],[B1]]*B3',
+      ],
+      ["T[a'[A1]+A1", "T[a'[A1]+B3"],
+      [
+        'Rate_A1+A1.x+étéA1+ABCD1+XFE1+A1048577+1E5+2.5',
+        'Rate_A1+A1.x+étéA1+ABCD1+XFE1+A1048577+1E5+2.5',
+      ],
+      ['IF(A1=#N/A,TRUE,#REF!)', 'IF(B3=#N/A,TRUE,#REF!)'],
+      ['XFD1+A1048576+XFD:XFD+A1', '#REF!+#REF!+#REF!+B3'],
+    ]
+    for (const [formula, expected] of cases) {
+      assert.equal(
+        moveFormula(formula, { column: 3, row: 5 }, { column: 4, row: 7 }),
+        expected,
+        formula
+      )
+    }
+    assert.equal(moveFormula('B3+A1', { column: 1, row: 3 }, { column: 0, row: 1 }), 'A1+#REF!')
+  })
+
+  test('reads a damaged filled formula in one pass', ({ assert }) => {
+    for (const piece of ['[', "'[", '["', 'A', 'A$', 'A1:', '[[a]', "T['"]) {
+      const formula = piece.repeat(200_000 / piece.length)
+      const start = performance.now()
+      moveFormula(formula, { column: 0, row: 1 }, { column: 0, row: 2 })
+      assert.isBelow(performance.now() - start, 2000, piece)
+    }
+  })
+
   test('delivers the rows before a fault to a caller that stops there', async ({ assert }) => {
     const bytes = buildWorkbook({
       rows: `<row>${text('A1', 'a')}</row><row>${text('A2', '1')}</row><row>${text('B9', 'x')}</row>`,
@@ -662,6 +733,17 @@ test.group('xlsx resource limits', () => {
       },
       { maxUncompressedBytes: 40_000 }
     )
+    assert.lengthOf(cells, 7)
+  })
+
+  test('limits text multiplied by filling one formula down', async ({ assert }) => {
+    const rows = (count: number) =>
+      `<row><c><f t="shared" si="0">"${'x'.repeat(4998)}"</f></c>${'<c><f t="shared" si="0"/></c>'.repeat(count - 1)}</row>`
+    const limits = { maxUncompressedBytes: 40_000 }
+    const error = await catchError(() => cellsOf({ rows: rows(8) }, limits))
+    assert.instanceOf(error, E_SPREADSHEET_TOO_LARGE)
+    assert.match(error.message, /Cell text exceeds/)
+    const [cells] = await cellsOf({ rows: rows(7) }, limits)
     assert.lengthOf(cells, 7)
   })
 
