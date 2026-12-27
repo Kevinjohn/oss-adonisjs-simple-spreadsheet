@@ -558,14 +558,24 @@ test.group('xlsx writer', () => {
     const dedupStyles = await part(dedup.toBuffer(), 'xl/styles.xml')
     assert.include(dedupStyles, '<cellXfs count="2">')
 
-    // Exceeding the 1,024 distinct style cap throws E_SPREADSHEET_TOO_LARGE.
+    // Exceeding the 1,024 distinct style cap throws E_SPREADSHEET_TOO_LARGE without leaking unused entries.
     const capped = toMemory()
-    await assert.rejects(async () => {
-      for (let i = 0; i < 1_025; i += 1) {
-        const hex = i.toString(16).padStart(6, '0')
-        await capped.addRow([i], { style: { fontColor: hex } })
-      }
-    }, E_SPREADSHEET_TOO_LARGE)
+    for (let i = 0; i < 1_023; i += 1) {
+      const hex = i.toString(16).padStart(6, '0')
+      await capped.addRow([i], { style: { fontColor: hex } })
+    }
+    // Reusing an already-registered style at the cap still succeeds, while a new style is refused atomically.
+    await capped.addRow([9999], { style: { fontColor: '000000' } })
+    await assert.rejects(
+      () => capped.addRow([1024], { style: { fontColor: 'FFFFFF', backgroundColor: '123456' } }),
+      E_SPREADSHEET_TOO_LARGE
+    )
+    await capped.close()
+    const cappedStyles = await part(capped.toBuffer(), 'xl/styles.xml')
+    assert.include(cappedStyles, '<cellXfs count="1024">')
+    assert.include(cappedStyles, '<fonts count="1024">')
+    assert.include(cappedStyles, '<fills count="2">')
+    assert.notInclude(cappedStyles, 'FF123456')
 
     // Style validation errors.
     for (const badStyle of [

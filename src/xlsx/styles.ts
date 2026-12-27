@@ -240,17 +240,26 @@ export class StyleTable {
       return 0
     }
 
-    const numFmtId = effectiveNumFmt ? this.#registerNumFmt(effectiveNumFmt) : 0
-    const fontId = this.#registerFont(normalized.bold, normalized.italic, normalized.fontColor)
-    const fillId = this.#registerFill(normalized.backgroundColor)
     const hasAlignment = normalized.align !== undefined || normalized.wrapText
-    const key = `${numFmtId}|${fontId}|${fillId}|${normalized.align ?? ''}|${normalized.wrapText ? '1' : '0'}`
+    const key = [
+      effectiveNumFmt ?? '',
+      normalized.bold ? '1' : '0',
+      normalized.italic ? '1' : '0',
+      normalized.fontColor ?? '',
+      normalized.backgroundColor ?? '',
+      normalized.align ?? '',
+      normalized.wrapText ? '1' : '0',
+    ].join('|')
     const existing = this.#xfIndex.get(key)
     if (existing !== undefined) return existing
 
     if (this.#xfs.length >= MAX_CELL_STYLES) {
       throw new E_SPREADSHEET_TOO_LARGE(`Workbook exceeds the ${MAX_CELL_STYLES}-style limit.`)
     }
+
+    const numFmtId = effectiveNumFmt ? this.#registerNumFmt(effectiveNumFmt) : 0
+    const fontId = this.#registerFont(normalized.bold, normalized.italic, normalized.fontColor)
+    const fillId = this.#registerFill(normalized.backgroundColor)
 
     const attrs = [
       `numFmtId="${numFmtId}"`,
