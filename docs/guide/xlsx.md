@@ -93,8 +93,10 @@ Formulas are never evaluated. `formulaHandling` decides what a formula cell retu
 | `'escape'` | `"'=SUM(A1:A2)"`                                                 |
 | `'allow'`  | `'3'`, or `'=SUM(A1:A2)'` when the file has no stored result     |
 
-When a formula is filled down, Excel stores its text once. The cells below return only `'=` under
-`'escape'`. A row whose formulas all show nothing is skipped like any other blank row.
+When a formula is filled down, Excel can store its text once. The cells below still return their own
+formula, such as `=A3*B3` under `=A2*B2`. If the file is missing the text, `'escape'` returns only
+`'=`. Text built for these cells counts towards `maxUncompressedBytes` only when it is returned, so it
+does not hold back stored results. A row whose formulas all show nothing is skipped like any other blank row.
 
 As with CSV, importers reject by default and the raw reader allows. The same check covers any text that
 starts like a formula, including negative numbers, so set `formulaHandling: 'allow'` on signed numeric

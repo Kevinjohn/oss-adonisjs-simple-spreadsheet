@@ -2,7 +2,8 @@ import { InvalidArgumentsException } from '@adonisjs/core/exceptions'
 import { E_SPREADSHEET_TOO_LARGE } from '../errors.ts'
 import { applyFormulaHandling } from '../formula_protection.ts'
 import type { CsvCellInput, FormulaHandling, TabularEncoder, TabularRowContext } from '../types.ts'
-import { MAX_CELL_LENGTH, MAX_SHEET_COLUMNS, MAX_SHEET_ROWS } from './workbook_reader.ts'
+import { MAX_SHEET_COLUMNS, MAX_SHEET_ROWS, columnName } from './cell_references.ts'
+import { MAX_CELL_LENGTH } from './workbook_reader.ts'
 import { ZipWriter } from './zip_writer.ts'
 
 const MAX_SHEET_NAME_LENGTH = 31
@@ -37,14 +38,6 @@ function escapeCellText(value: string): string {
     )
   // XML would read a plain carriage return as a line feed.
   return escapeXml(encoded).replaceAll('\r', '&#13;')
-}
-
-function columnName(index: number): string {
-  let name = ''
-  for (let rest = index + 1; rest > 0; rest = Math.floor((rest - 1) / 26)) {
-    name = String.fromCharCode(65 + ((rest - 1) % 26)) + name
-  }
-  return name
 }
 
 /** Applies Excel's sheet name rules: 31 characters, none of `[]:*?/\`, no outer apostrophes. */

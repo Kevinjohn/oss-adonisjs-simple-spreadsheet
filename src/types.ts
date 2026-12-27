@@ -61,6 +61,12 @@ export interface RawTabularRecord extends RawCsvRecord {
    * (`=SUM(A1:A2)`); readers use the stored result instead only under `formulaHandling: 'allow'`.
    */
   cachedValues?: ReadonlyMap<number, string>
+  /**
+   * Builds the full text of formulas that `cells` holds only as `=`, by 0-based cell index. A
+   * workbook can store the text of a filled-down formula once, in the first cell. Each call counts
+   * towards `maxUncompressedBytes`.
+   */
+  sharedFormulas?: ReadonlyMap<number, () => string>
 }
 
 /** One structured row yielded by `SimpleSpreadsheetReader.rows()`. */
