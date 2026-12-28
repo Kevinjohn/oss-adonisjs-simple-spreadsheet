@@ -16,7 +16,7 @@ test.group('CsvImporter & defineImporter', () => {
   test('previews and applies rows with VineJS validation, aliases, per-column formulaHandling and classify', async ({
     assert,
   }) => {
-    const rowValidator = vine.create(
+    const rowValidator = vine.compile(
       vine.object({
         name: vine.string().trim().minLength(1),
         phone: vine.string().trim().optional(),
