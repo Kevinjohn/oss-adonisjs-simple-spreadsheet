@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.2 - 2026-12-29
+
+- Use the existing VineJS dependency floor in importer tests and reject skipped tests.
+- Remove an unused development dependency. The package API is unchanged.
+
 ## 0.2.1 - 2026-12-27
 
 ### Fixed
