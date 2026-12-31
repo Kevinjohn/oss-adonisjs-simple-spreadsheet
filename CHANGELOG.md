@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.3 - 2026-12-31
+
 ### Fixed
 
 - A rejected first keyed row no longer locks inferred headers or emits a partial header before CSV or `.xlsx` row validation completes.
