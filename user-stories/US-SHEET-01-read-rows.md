@@ -31,12 +31,14 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    A["SimpleSpreadsheetReader.rows"] --> B["#read invokes csvDriver.read and parseCsvChunks"]
+    A["SimpleSpreadsheetReader.rows prepares #read and resolves custom headers"] --> B["csvDriver.read streams parseCsvChunks"]
     B -->|Malformed or over limit| C["Stop iteration with error"]
-    B --> D["Resolve custom names or parse header cells"]
+    B -->|Header expected| D["Read or skip the selected header"]
+    B -->|noHeaderRow| E
     D -->|Invalid| C
     D --> E["Apply skip and take, then check row width"]
-    E --> F["readCell then optional trim and mapper"]
+    E -->|Extra populated columns| C
+    E --> F["Use names or positional keys, then readCell, optional trim and mapper"]
     F -->|Rejected| C
     F -->|Accepted| G["Yield rowNumber and data"]
 ```

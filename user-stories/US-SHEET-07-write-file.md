@@ -33,7 +33,7 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    A["createEncoder selects csvDriver or XlsxEncoder"] --> B["addRow enters #emit"]
+    A["toMemory, toFile or toWritable calls createEncoder for the selected driver"] --> B["addRow enters #emit"]
     B -->|First record with inferred header| C["preflightInferredHeader checks both rows"]
     C -->|Invalid| D["Reject before fixing header keys"]
     C -->|Valid| E["#encodeHeader then #encodeLine"]
