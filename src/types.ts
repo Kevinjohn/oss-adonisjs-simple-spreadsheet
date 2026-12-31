@@ -294,7 +294,7 @@ export type ClassifyDecision<TCreated> =
   | { kind: 'skip'; reason: string; label?: string }
   | { kind: 'error'; reason: string; label?: string }
 
-/** Minimal VineJS validator interface compatible with `vine.create(...)`. */
+/** Minimal VineJS validator interface compatible with a validator returned by `vine.compile(...)`. */
 export interface VineValidatorLike<TValidated> {
   /** Validates one mapped row object and returns the typed result or throws `E_VALIDATION_ERROR`. */
   validate(data: unknown): Promise<TValidated>

@@ -115,7 +115,7 @@ const clientsImporter = defineImporter({
     phone: { formulaHandling: 'allow', example: '+44 20 7946 0000' },
     email: { required: true, aliases: ['Contact Email'], example: 'ops@acme.example' },
   },
-  rowValidator: vine.create(
+  rowValidator: vine.compile(
     vine.object({
       name: vine.string().trim().minLength(1),
       phone: vine.string().trim().optional(),
