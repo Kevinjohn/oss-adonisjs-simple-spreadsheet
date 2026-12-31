@@ -13,7 +13,7 @@ export const clientsImporter = defineImporter({
     phone: { formulaHandling: 'allow', example: '+44 20 7946 0000' },
     email: { required: true, aliases: ['Contact Email'], example: 'ops@acme.example' },
   },
-  rowValidator: vine.create(
+  rowValidator: vine.compile(
     vine.object({
       name: vine.string().trim().minLength(1),
       phone: vine.string().trim().optional(),
@@ -54,5 +54,7 @@ Generate starter files with `importer.buildTemplate()` (CSV) or `await importer.
 template returns text. When serving it as a download, encode the bytes using the importer's encoding.
 
 For a numeric worksheet selection, the template includes blank worksheets before the selected one.
-Use `sheetName` to name the selected worksheet. If you select a worksheet by name, choose a name
-Excel can preserve. Template generation reports an error if Excel would change the configured name.
+Use the `sheetName` option to name the selected worksheet. If Excel would change the importer's
+configured worksheet name, template generation fails unless you supply an override. For example,
+`await importer.buildXlsxTemplate({ sheetName: 'Clients' })` names the worksheet `Clients`.
+Configure the importer that reads the file to select that name or the worksheet's position.
