@@ -121,6 +121,18 @@ test.group('xlsx writer', () => {
     assert.lengthOf(rows[0].data.name, 32_767)
   })
 
+  test('a rejected first keyed row does not fix inferred headers', async ({ assert }) => {
+    const writer = toMemory({ formulaHandling: 'reject' })
+    await assert.rejects(() => writer.addRow({ name: '=1' }), E_SPREADSHEET_FORMULA)
+    await writer.addRow({ name: 'Ada', email: 'ada@example.com' })
+    await writer.close()
+
+    const reader = open(writer.toBuffer())
+    assert.deepEqual(await reader.getHeaders(), ['name', 'email'])
+    const [row] = await reader.toArray()
+    assert.deepEqual({ ...row.data }, { name: 'Ada', email: 'ada@example.com' })
+  })
+
   test('writes several sheets to a file', async ({ assert, fs }) => {
     const path = join(fs.basePath, 'export.xlsx')
     await fs.mkdir('.')

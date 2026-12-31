@@ -166,6 +166,46 @@ test.group('importer formats', () => {
     )
   })
 
+  test('buildTemplate places its CSV header on headerOnRow', async ({ assert }) => {
+    const schema = { name: { required: true, example: 'Ada' } }
+    const positioned = defineImporter({ columns: schema, headerOnRow: 3 })
+
+    const csvTemplate = positioned.buildTemplate()
+    const csvPreview = await positioned.preview(csvTemplate.content, undefined)
+    assert.equal(csvPreview.counts.create, 1)
+    assert.equal(csvPreview.rows[0].label, 'Ada')
+    assert.deepEqual(csvTemplate.content.split('\n').slice(0, 3), ['', '', 'name'])
+  })
+
+  test('buildXlsxTemplate places its header on headerOnRow', async ({ assert }) => {
+    const schema = { name: { required: true, example: 'Ada' } }
+    const positioned = defineImporter({ columns: schema, headerOnRow: 3 })
+    const xlsxTemplate = await positioned.buildXlsxTemplate()
+    const xlsxPreview = await positioned.preview(xlsxTemplate.content, undefined)
+    assert.equal(xlsxPreview.counts.create, 1)
+    assert.equal(xlsxPreview.rows[0].label, 'Ada')
+    const positionedReader = SimpleSpreadsheetReader.fromBuffer(xlsxTemplate.content, {
+      driver: xlsxDriver(),
+      headerOnRow: 3,
+    })
+    assert.deepEqual(await positionedReader.getHeaders(), ['name'])
+  })
+
+  test('buildXlsxTemplate supports a numeric selected sheet', async ({ assert }) => {
+    const schema = { name: { required: true, example: 'Ada' } }
+    const secondSheet = defineImporter({ columns: schema, sheet: 2 })
+    const secondSheetTemplate = await secondSheet.buildXlsxTemplate()
+    const secondSheetPreview = await secondSheet.preview(secondSheetTemplate.content, undefined)
+    assert.equal(secondSheetPreview.counts.create, 1)
+    assert.equal(secondSheetPreview.rows[0].label, 'Ada')
+    assert.deepEqual(
+      await SimpleSpreadsheetReader.fromBuffer(secondSheetTemplate.content, {
+        driver: xlsxDriver(),
+      }).getSheetNames(),
+      ['Sheet1', 'Sheet2']
+    )
+  })
+
   test('supports headerOnRow in defineImporter() for both CSV and .xlsx', async ({ assert }) => {
     const importer = defineImporter({
       headerOnRow: 3,
