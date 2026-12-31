@@ -4,6 +4,7 @@ import {
   assertValidDelimiter,
   assertValidEncoding,
   assertValidHeaderOnRow,
+  assertPreambleWithinLimits,
   resolveSpreadsheetLimits,
 } from './csv_parser.ts'
 import { SimpleSpreadsheetWriter } from './csv_writer.ts'
@@ -12,6 +13,7 @@ import {
   E_SPREADSHEET_HEADERS,
   E_SPREADSHEET_MALFORMED,
   E_SPREADSHEET_ROW_VALIDATION,
+  E_SPREADSHEET_TOO_LARGE,
   E_SPREADSHEET_VALIDATION,
 } from './errors.ts'
 import { assertValidFormulaHandling, readCell } from './formula_protection.ts'
@@ -31,6 +33,7 @@ import type {
   ImporterPreviewRow,
   MappedHeaders,
   RawTabularRecord,
+  SpreadsheetLimits,
   XlsxTemplateFile,
 } from './types.ts'
 
@@ -203,17 +206,45 @@ export async function buildXlsxTemplate<TColumns extends Record<string, ColumnDe
   schema: TColumns,
   options: { filename?: string; sheetName?: string } = {}
 ): Promise<XlsxTemplateFile> {
+  return buildXlsxTemplateFile(schema, options)
+}
+
+async function buildXlsxTemplateFile<TColumns extends Record<string, ColumnDefinition>>(
+  schema: TColumns,
+  options: {
+    filename?: string
+    sheetName?: string
+    headerOnRow?: number
+    sheetNumber?: number
+    limits?: SpreadsheetLimits
+  } = {}
+): Promise<XlsxTemplateFile> {
   buildAliasIndex(schema)
+  const limits = resolveSpreadsheetLimits(options.limits)
+  const headerOnRow = options.headerOnRow ?? 1
+  assertPreambleWithinLimits(headerOnRow, limits)
+  const sheetNumber = options.sheetNumber ?? 1
+  // A plain template has four ZIP entries for metadata, plus one per worksheet.
+  if (sheetNumber + 4 > limits.maxEntries) {
+    throw new E_SPREADSHEET_TOO_LARGE(
+      `The selected sheet number ${sheetNumber} exceeds the ${limits.maxEntries}-entry workbook limit.`
+    )
+  }
   // Loaded on demand, so applications that only handle CSV never load .xlsx code.
   const { xlsxDriver } = await import('./xlsx.js')
   const keys = Object.keys(schema)
   const examples = keys.map((key) => schema[key]?.example ?? '')
+  const targetName = options.sheetName ?? `Sheet${sheetNumber}`
   const writer = SimpleSpreadsheetWriter.toMemory({
     driver: xlsxDriver(),
-    sheetName: options.sheetName ?? 'Sheet1',
+    sheetName: sheetNumber === 1 ? targetName : 'Sheet1',
     formulaHandling: 'escape',
   })
-  await writer.addHeader(keys)
+  for (let sheet = 2; sheet <= sheetNumber; sheet += 1) {
+    await writer.addNewSheet(sheet === sheetNumber ? targetName : `Sheet${sheet}`)
+  }
+  for (let row = 1; row < headerOnRow; row += 1) await writer.addRow([])
+  await writer.addRow(keys)
   if (examples.some((example) => example.length > 0)) {
     await writer.addRow(examples)
   }
@@ -555,10 +586,14 @@ export class CsvImporter<
         'Cannot build a CSV template for an importer that does not accept CSV.'
       )
     }
-    return buildCsvTemplate(this.#definition.columns, {
+    const template = buildCsvTemplate(this.#definition.columns, {
       filename: options?.filename,
       delimiter: this.#definition.delimiter,
     })
+    const headerOnRow = this.#definition.headerOnRow ?? 1
+    assertPreambleWithinLimits(headerOnRow, resolveSpreadsheetLimits(this.#definition.limits))
+    if (headerOnRow > 1) template.content = `${'\n'.repeat(headerOnRow - 1)}${template.content}`
+    return template
   }
 
   /**
@@ -580,11 +615,23 @@ export class CsvImporter<
         'Cannot build an .xlsx template for an importer that does not accept .xlsx.'
       )
     }
-    return buildXlsxTemplate(this.#definition.columns, {
+    const { columns, sheet, headerOnRow, limits } = this.#definition
+    const configuredName = typeof sheet === 'string' ? sheet : undefined
+    if (configuredName !== undefined && options?.sheetName === undefined) {
+      const { sanitizeSheetName } = await import('./xlsx/workbook_writer.js')
+      const sanitized = sanitizeSheetName(configuredName)
+      if (sanitized !== configuredName) {
+        throw new InvalidArgumentsException(
+          `Cannot build a template for sheet "${configuredName}": Excel sanitizes the configured sheet name to "${sanitized}".`
+        )
+      }
+    }
+    return buildXlsxTemplateFile(columns, {
       filename: options?.filename,
-      sheetName:
-        options?.sheetName ??
-        (typeof this.#definition.sheet === 'string' ? this.#definition.sheet : undefined),
+      sheetName: options?.sheetName ?? configuredName,
+      sheetNumber: typeof sheet === 'number' ? sheet : 1,
+      headerOnRow,
+      limits,
     })
   }
 }

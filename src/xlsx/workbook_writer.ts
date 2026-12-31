@@ -1,4 +1,5 @@
 import { InvalidArgumentsException } from '@adonisjs/core/exceptions'
+import { registerEncoderPreflight } from '../encoder_preflight.ts'
 import { E_SPREADSHEET_TOO_LARGE } from '../errors.ts'
 import { applyFormulaHandling } from '../formula_protection.ts'
 import type {
@@ -17,6 +18,12 @@ import { MAX_CELL_LENGTH } from './workbook_reader.ts'
 import { ZipWriter } from './zip_writer.ts'
 
 const MAX_SHEET_NAME_LENGTH = 31
+type PreparedCell =
+  | { kind: 'date'; reference: string; serial: number; dateFmt: string }
+  | { kind: 'empty'; reference: string }
+  | { kind: 'number'; reference: string; value: number }
+  | { kind: 'boolean'; reference: string; value: boolean }
+  | { kind: 'text'; reference: string; text: string }
 /** Rows are compressed together once this much XML is waiting. */
 const FLUSH_LENGTH = 64 * 1024
 
@@ -51,7 +58,7 @@ function escapeCellText(value: string): string {
 }
 
 /** Applies Excel's sheet name rules: 31 characters, none of `[]:*?/\`, no outer apostrophes. */
-function sanitizeSheetName(raw: string): string {
+export function sanitizeSheetName(raw: string): string {
   const name = raw
     .toWellFormed()
     // eslint-disable-next-line no-control-regex
@@ -100,10 +107,51 @@ export class XlsxEncoder implements TabularEncoder {
       )
     )
     this.#startSheet(firstSheetName, openingXml)
+    registerEncoderPreflight(this, (rows) => this.#preflightRows(rows))
   }
 
   validateStyle(style: SpreadsheetCellStyle): void {
     normalizeCellStyle(style)
+  }
+
+  #preflightRows(
+    rows: ReadonlyArray<{ cells: readonly CsvCellInput[]; context: TabularRowContext }>
+  ): void {
+    const neededStyles: Array<{ style?: SpreadsheetCellStyle; defaultDateNumFmt?: string }> = []
+    for (const [index, { cells, context }] of rows.entries()) {
+      neededStyles.push(
+        ...this.#prepareRow(cells, context, this.#rowCount + index + 1).neededStyles
+      )
+    }
+    this.#styles.assertCanRegister(neededStyles)
+  }
+
+  #prepareRow(
+    cells: readonly CsvCellInput[],
+    context: TabularRowContext,
+    row: number
+  ): {
+    prepared: PreparedCell[]
+    hasNonDate: boolean
+    neededStyles: Array<{ style?: SpreadsheetCellStyle; defaultDateNumFmt?: string }>
+  } {
+    if (row > MAX_SHEET_ROWS || cells.length > MAX_SHEET_COLUMNS) {
+      throw new E_SPREADSHEET_TOO_LARGE(
+        `Row ${row} exceeds Excel's limit of ${MAX_SHEET_ROWS} rows and ${MAX_SHEET_COLUMNS} columns.`,
+        { rowNumber: context.rowNumber }
+      )
+    }
+    if (context.style !== undefined) normalizeCellStyle(context.style)
+    const prepared = cells.map((cell, index) => this.#prepareCell(cell, index, row, context))
+    const hasNonDate = prepared.some((cell) => cell.kind !== 'date')
+    const neededStyles: Array<{ style?: SpreadsheetCellStyle; defaultDateNumFmt?: string }> = []
+    if (context.style !== undefined && hasNonDate) neededStyles.push({ style: context.style })
+    for (const cell of prepared) {
+      if (cell.kind === 'date') {
+        neededStyles.push({ style: context.style, defaultDateNumFmt: cell.dateFmt })
+      }
+    }
+    return { prepared, hasNonDate, neededStyles }
   }
 
   #buildWorksheetHeader(options?: SpreadsheetSheetOptions): string {
@@ -154,12 +202,7 @@ export class XlsxEncoder implements TabularEncoder {
     index: number,
     row: number,
     context: TabularRowContext
-  ):
-    | { kind: 'date'; reference: string; serial: number; dateFmt: string }
-    | { kind: 'empty'; reference: string }
-    | { kind: 'number'; reference: string; value: number }
-    | { kind: 'boolean'; reference: string; value: boolean }
-    | { kind: 'text'; reference: string; text: string } {
+  ): PreparedCell {
     const reference = `${columnName(index)}${row}`
     if (value instanceof Date) {
       const { serial, hasTime } = toExcelDateSerial(value)
@@ -198,28 +241,8 @@ export class XlsxEncoder implements TabularEncoder {
 
   writeRow(cells: readonly CsvCellInput[], context: TabularRowContext): Buffer {
     const row = this.#rowCount + 1
-    if (row > MAX_SHEET_ROWS || cells.length > MAX_SHEET_COLUMNS) {
-      throw new E_SPREADSHEET_TOO_LARGE(
-        `Row ${row} exceeds Excel's limit of ${MAX_SHEET_ROWS} rows and ${MAX_SHEET_COLUMNS} columns.`,
-        { rowNumber: context.rowNumber }
-      )
-    }
-    if (context.style !== undefined) {
-      normalizeCellStyle(context.style)
-    }
-
     // Phase 1: validate every cell and preflight style capacity before mutating the stylesheet or XML.
-    const prepared = cells.map((cell, index) => this.#prepareCell(cell, index, row, context))
-    const hasNonDate = prepared.some((cell) => cell.kind !== 'date')
-    const neededStyles: Array<{ style?: SpreadsheetCellStyle; defaultDateNumFmt?: string }> = []
-    if (context.style !== undefined && hasNonDate) {
-      neededStyles.push({ style: context.style })
-    }
-    for (const cell of prepared) {
-      if (cell.kind === 'date') {
-        neededStyles.push({ style: context.style, defaultDateNumFmt: cell.dateFmt })
-      }
-    }
+    const { prepared, hasNonDate, neededStyles } = this.#prepareRow(cells, context, row)
     this.#styles.assertCanRegister(neededStyles)
 
     // Phase 2: register verified styles and serialise XML.

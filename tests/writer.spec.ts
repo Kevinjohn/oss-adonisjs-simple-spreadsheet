@@ -386,9 +386,10 @@ test.group('SimpleSpreadsheetWriter & streaming downloads', () => {
     })
     await assert.rejects(() => writer.addRow({ name: '=EVIL' }), E_SPREADSHEET_FORMULA)
     await writer.addRow({ name: 'Ada', email: 'ada@example.com' })
+    await writer.addRow({ name: 'Grace' })
     await writer.close()
 
-    assert.equal(writer.toString(), 'name,email\nAda,ada@example.com\n')
+    assert.equal(writer.toString(), 'name,email\nAda,ada@example.com\nGrace,\n')
   })
 
   test('writes Date cells as UTC ISO-8601 in CSV and rejects invalid Dates and .xlsx-only styling options', async ({

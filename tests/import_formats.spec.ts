@@ -8,6 +8,7 @@ import { InvalidArgumentsException } from '@adonisjs/core/exceptions'
 import {
   E_SPREADSHEET_HEADERS,
   E_SPREADSHEET_MALFORMED,
+  E_SPREADSHEET_TOO_LARGE,
   SimpleSpreadsheetReader,
   buildXlsxTemplate,
   defineImporter,
@@ -204,6 +205,48 @@ test.group('importer formats', () => {
       }).getSheetNames(),
       ['Sheet1', 'Sheet2']
     )
+
+    const renamedTemplate = await secondSheet.buildXlsxTemplate({ sheetName: 'Import Data' })
+    assert.deepEqual(
+      await SimpleSpreadsheetReader.fromBuffer(renamedTemplate.content, {
+        driver: xlsxDriver(),
+      }).getSheetNames(),
+      ['Sheet1', 'Import Data']
+    )
+    const renamedPreview = await secondSheet.preview(renamedTemplate.content, undefined)
+    assert.equal(renamedPreview.rows[0].label, 'Ada')
+  })
+
+  test('buildXlsxTemplate can target a third sheet after two preliminary sheets', async ({
+    assert,
+  }) => {
+    const importer = defineImporter({
+      columns: { name: { required: true, example: 'Ada' } },
+      sheet: 3,
+    })
+    const template = await importer.buildXlsxTemplate()
+    const reader = SimpleSpreadsheetReader.fromBuffer(template.content, { driver: xlsxDriver() })
+    assert.deepEqual(await reader.getSheetNames(), ['Sheet1', 'Sheet2', 'Sheet3'])
+    const preview = await importer.preview(template.content, undefined)
+    assert.equal(preview.counts.create, 1)
+    assert.equal(preview.rows[0].label, 'Ada')
+  })
+
+  test('template layouts respect preamble limits and reject sanitized configured sheet names', async ({
+    assert,
+  }) => {
+    const oversized = defineImporter({ columns, headerOnRow: 10_002 })
+    assert.throws(() => oversized.buildTemplate(), E_SPREADSHEET_TOO_LARGE)
+    await assert.rejects(() => oversized.buildXlsxTemplate(), E_SPREADSHEET_TOO_LARGE)
+
+    const unsafeName = defineImporter({ columns, sheet: 'Client/Details' })
+    await assert.rejects(
+      () => unsafeName.buildXlsxTemplate(),
+      /Excel sanitizes the configured sheet name to "Client_Details"/
+    )
+
+    const sheetLimit = defineImporter({ columns, sheet: 2, limits: { maxEntries: 5 } })
+    await assert.rejects(() => sheetLimit.buildXlsxTemplate(), E_SPREADSHEET_TOO_LARGE)
   })
 
   test('supports headerOnRow in defineImporter() for both CSV and .xlsx', async ({ assert }) => {

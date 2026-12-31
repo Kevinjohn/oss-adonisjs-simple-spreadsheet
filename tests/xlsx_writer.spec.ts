@@ -122,12 +122,24 @@ test.group('xlsx writer', () => {
   })
 
   test('a rejected first keyed row does not fix inferred headers', async ({ assert }) => {
-    const writer = toMemory({ formulaHandling: 'reject' })
+    const chunks: Buffer[] = []
+    const sink = new Writable({
+      write(chunk, _encoding, callback) {
+        chunks.push(Buffer.from(chunk))
+        callback()
+      },
+    })
+    const writer = SimpleSpreadsheetWriter.toWritable(sink, {
+      driver,
+      formulaHandling: 'reject',
+      headerStyle: { bold: true },
+    })
     await assert.rejects(() => writer.addRow({ name: '=1' }), E_SPREADSHEET_FORMULA)
+    assert.equal(Buffer.concat(chunks).length, 0)
     await writer.addRow({ name: 'Ada', email: 'ada@example.com' })
     await writer.close()
 
-    const reader = open(writer.toBuffer())
+    const reader = open(Buffer.concat(chunks))
     assert.deepEqual(await reader.getHeaders(), ['name', 'email'])
     const [row] = await reader.toArray()
     assert.deepEqual({ ...row.data }, { name: 'Ada', email: 'ada@example.com' })

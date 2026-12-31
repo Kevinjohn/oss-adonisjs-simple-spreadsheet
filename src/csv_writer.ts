@@ -3,6 +3,7 @@ import { Readable, type Writable } from 'node:stream'
 import { InvalidArgumentsException } from '@adonisjs/core/exceptions'
 import { csvDriver } from './csv_driver.ts'
 import { assertValidDelimiter } from './csv_parser.ts'
+import { preflightEncoderRows } from './encoder_preflight.ts'
 import { debug } from './debug.ts'
 import { E_SPREADSHEET_WRITER_STATE } from './errors.ts'
 import { assertValidFormulaHandling } from './formula_protection.ts'
@@ -37,6 +38,13 @@ function sanitizeDownloadFilename(filename: string, extension: string): string {
     withExt.slice(0, MAX_DOWNLOAD_FILENAME_LENGTH - extension.length).replace(/\.+$/, '') ||
     'export'
   return `${stem}${extension}`
+}
+
+function projectRecord(
+  record: Record<string, CsvCellInput>,
+  headers: readonly string[]
+): CsvCellInput[] {
+  return headers.map((key) => (Object.hasOwn(record, key) ? record[key] : undefined))
 }
 
 /** Validates `options` and starts the output file. */
@@ -542,27 +550,40 @@ export class SimpleSpreadsheetWriter {
     }
 
     const record = row as Record<string, CsvCellInput>
-    const encodeRecord = () =>
-      this.#encodeLine(
-        this.#headers!.map((key) => (Object.hasOwn(record, key) ? record[key] : undefined)),
-        style
-      )
     if (this.#headers) {
-      await this.#emit(encodeRecord)
+      await this.#emit(() => this.#encodeLine(projectRecord(record, this.#headers!), style))
     } else if (this.#noHeaderRow) {
       await this.#emit(() => {
         const keys = Object.keys(record)
-        const chunk = this.#encoder.writeRow(
-          keys.map((key) => (Object.hasOwn(record, key) ? record[key] : undefined)),
-          { rowNumber: this.#sheetLines + 1, columns: keys, style }
-        )
+        const chunk = this.#encoder.writeRow(projectRecord(record, keys), {
+          rowNumber: this.#sheetLines + 1,
+          columns: keys,
+          style,
+        })
         this.#headers = keys
         this.#sheetLines += 1
         return chunk
       })
     } else {
       this.#assertNothingWritten()
-      await this.#emit(() => this.#encodeHeader(Object.keys(record)), encodeRecord)
+      const headers = Object.keys(record)
+      const cells = projectRecord(record, headers)
+      await this.#emit(
+        () => {
+          preflightEncoderRows(this.#encoder, [
+            {
+              cells: headers,
+              context: { rowNumber: 1, columns: headers, style: this.#headerStyle },
+            },
+            {
+              cells,
+              context: { rowNumber: 2, columns: headers, style },
+            },
+          ])
+          return this.#encodeHeader(headers)
+        },
+        () => this.#encodeLine(cells, style)
+      )
     }
     this.#rowCount += 1
     return this
