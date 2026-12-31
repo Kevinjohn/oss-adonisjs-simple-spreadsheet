@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A rejected first keyed row no longer locks inferred headers or emits a partial header before CSV or `.xlsx` row validation completes.
+- Importer templates honor `headerOnRow`. Excel templates also honor numeric sheet selection and report configured names that Excel would change.
+
 ## 0.2.2 - 2026-12-29
 
 - Use the existing VineJS dependency floor in importer tests and reject skipped tests.

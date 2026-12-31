@@ -8,6 +8,7 @@ import { InvalidArgumentsException } from '@adonisjs/core/exceptions'
 import {
   E_SPREADSHEET_HEADERS,
   E_SPREADSHEET_MALFORMED,
+  E_SPREADSHEET_TOO_LARGE,
   SimpleSpreadsheetReader,
   buildXlsxTemplate,
   defineImporter,
@@ -164,6 +165,105 @@ test.group('importer formats', () => {
       () => defineImporter({ columns, driver: xlsxDriver() }).buildXlsxTemplate(),
       InvalidArgumentsException
     )
+  })
+
+  test('buildTemplate places its CSV header on headerOnRow', async ({ assert }) => {
+    const schema = { name: { required: true, example: 'Ada' } }
+    const positioned = defineImporter({ columns: schema, headerOnRow: 3 })
+
+    const csvTemplate = positioned.buildTemplate()
+    const csvPreview = await positioned.preview(csvTemplate.content, undefined)
+    assert.equal(csvPreview.counts.create, 1)
+    assert.equal(csvPreview.rows[0].label, 'Ada')
+    assert.deepEqual(csvTemplate.content.split('\n').slice(0, 3), ['', '', 'name'])
+  })
+
+  test('buildXlsxTemplate places its header on headerOnRow', async ({ assert }) => {
+    const schema = { name: { required: true, example: 'Ada' } }
+    const positioned = defineImporter({ columns: schema, headerOnRow: 3 })
+    const xlsxTemplate = await positioned.buildXlsxTemplate()
+    const xlsxPreview = await positioned.preview(xlsxTemplate.content, undefined)
+    assert.equal(xlsxPreview.counts.create, 1)
+    assert.equal(xlsxPreview.rows[0].label, 'Ada')
+    const positionedReader = SimpleSpreadsheetReader.fromBuffer(xlsxTemplate.content, {
+      driver: xlsxDriver(),
+      headerOnRow: 3,
+    })
+    assert.deepEqual(await positionedReader.getHeaders(), ['name'])
+  })
+
+  test('buildXlsxTemplate supports a numeric selected sheet', async ({ assert }) => {
+    const schema = { name: { required: true, example: 'Ada' } }
+    const secondSheet = defineImporter({ columns: schema, sheet: 2 })
+    const secondSheetTemplate = await secondSheet.buildXlsxTemplate()
+    const secondSheetPreview = await secondSheet.preview(secondSheetTemplate.content, undefined)
+    assert.equal(secondSheetPreview.counts.create, 1)
+    assert.equal(secondSheetPreview.rows[0].label, 'Ada')
+    assert.deepEqual(
+      await SimpleSpreadsheetReader.fromBuffer(secondSheetTemplate.content, {
+        driver: xlsxDriver(),
+      }).getSheetNames(),
+      ['Sheet1', 'Sheet2']
+    )
+
+    const renamedTemplate = await secondSheet.buildXlsxTemplate({ sheetName: 'Import Data' })
+    assert.deepEqual(
+      await SimpleSpreadsheetReader.fromBuffer(renamedTemplate.content, {
+        driver: xlsxDriver(),
+      }).getSheetNames(),
+      ['Sheet1', 'Import Data']
+    )
+    const renamedPreview = await secondSheet.preview(renamedTemplate.content, undefined)
+    assert.equal(renamedPreview.rows[0].label, 'Ada')
+  })
+
+  test('buildXlsxTemplate reserves the requested name for the selected sheet', async ({
+    assert,
+  }) => {
+    const importer = defineImporter({
+      columns: { name: { required: true, example: 'Ada' } },
+      sheet: 2,
+      headerOnRow: 3,
+    })
+    const template = await importer.buildXlsxTemplate({ sheetName: ' sheet1 ' })
+    const reader = SimpleSpreadsheetReader.fromBuffer(template.content, { driver: xlsxDriver() })
+    const names = await reader.getSheetNames()
+    assert.equal(names[1], 'sheet1')
+    assert.notEqual(names[0].toLowerCase(), 'sheet1')
+    const preview = await importer.preview(template.content, undefined)
+    assert.equal(preview.rows[0].label, 'Ada')
+  })
+
+  test('buildXlsxTemplate can target a third sheet after two preliminary sheets', async ({
+    assert,
+  }) => {
+    const importer = defineImporter({
+      columns: { name: { required: true, example: 'Ada' } },
+      sheet: 3,
+    })
+    const template = await importer.buildXlsxTemplate()
+    const reader = SimpleSpreadsheetReader.fromBuffer(template.content, { driver: xlsxDriver() })
+    assert.deepEqual(await reader.getSheetNames(), ['Sheet1', 'Sheet2', 'Sheet3'])
+    const preview = await importer.preview(template.content, undefined)
+    assert.equal(preview.counts.create, 1)
+    assert.equal(preview.rows[0].label, 'Ada')
+  })
+
+  test('template layouts respect preamble limits and reject sanitized configured sheet names', async ({
+    assert,
+  }) => {
+    const oversized = defineImporter({ columns, headerOnRow: 10_002 })
+    assert.throws(() => oversized.buildTemplate(), E_SPREADSHEET_TOO_LARGE)
+    await assert.rejects(() => oversized.buildXlsxTemplate(), E_SPREADSHEET_TOO_LARGE)
+
+    const unsafeName = defineImporter({ columns, sheet: 'Client/Details' })
+    await assert.rejects(
+      () => unsafeName.buildXlsxTemplate(),
+      /Excel sanitizes the configured sheet name to "Client_Details"/
+    )
+
+    const sheetLimit = defineImporter({ columns, sheet: 2, limits: { maxEntries: 5 } })
+    await assert.rejects(() => sheetLimit.buildXlsxTemplate(), E_SPREADSHEET_TOO_LARGE)
   })
 
   test('supports headerOnRow in defineImporter() for both CSV and .xlsx', async ({ assert }) => {

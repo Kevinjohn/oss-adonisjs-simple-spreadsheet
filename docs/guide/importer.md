@@ -47,6 +47,12 @@ sheets, dates and formulas.
 
 Set `headerOnRow` (1-based physical row number) when uploaded reports contain title or metadata lines
 above the column headers. Set `encoding` (for example `'windows-1252'` or `'utf-16le'`) to accept
-non-UTF-8 CSV uploads; `.xlsx` workbooks always decode as UTF-8 regardless of `encoding`. Generate
-downloadable starter files directly from the schema with `importer.buildTemplate()` (CSV) or
-`await importer.buildXlsxTemplate()` (`.xlsx`).
+non-UTF-8 CSV uploads. `.xlsx` workbooks always decode as UTF-8 regardless of `encoding`.
+
+Generate starter files with `importer.buildTemplate()` (CSV) or `await importer.buildXlsxTemplate()`
+(Excel). Each places the headers on `headerOnRow` and respects the reader's preamble limit. The CSV
+template returns text. When serving it as a download, encode the bytes using the importer's encoding.
+
+For a numeric worksheet selection, the template includes blank worksheets before the selected one.
+Use `sheetName` to name the selected worksheet. If you select a worksheet by name, choose a name
+Excel can preserve. Template generation reports an error if Excel would change the configured name.

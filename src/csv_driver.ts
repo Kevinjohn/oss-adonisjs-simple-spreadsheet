@@ -1,8 +1,14 @@
 import { InvalidArgumentsException } from '@adonisjs/core/exceptions'
+import { registerEncoderPreflight } from './encoder_preflight.ts'
 import { assertValidDelimiter, parseCsvChunks } from './csv_parser.ts'
 import { applyFormulaHandling, assertValidFormulaHandling } from './formula_protection.ts'
 import { normalizeCsvSource, openCsvSourceChunks } from './source.ts'
-import type { CsvCellInput, CsvWriterOptions, TabularFormatDriver } from './types.ts'
+import type {
+  CsvCellInput,
+  CsvWriterOptions,
+  TabularFormatDriver,
+  TabularRowContext,
+} from './types.ts'
 
 /**
  * Serialises a single cell value per RFC 4180 with formula-injection protection. Pure.
@@ -91,13 +97,19 @@ export const csvDriver: TabularFormatDriver = {
   },
   createEncoder({ delimiter, bom, lineEnding, formulaHandling }) {
     let prefix = bom ? '\uFEFF' : ''
-    return {
-      writeRow(cells, context) {
+    const encoder = {
+      writeRow(cells: readonly CsvCellInput[], context: TabularRowContext) {
         const row = formatCsvRow(cells, { delimiter, formulaHandling, ...context })
         const line = `${prefix}${row}${lineEnding}`
         prefix = ''
         return line
       },
     }
+    registerEncoderPreflight(encoder, (rows) => {
+      for (const { cells, context } of rows) {
+        formatCsvRow(cells, { delimiter, formulaHandling, ...context })
+      }
+    })
+    return encoder
   },
 }
