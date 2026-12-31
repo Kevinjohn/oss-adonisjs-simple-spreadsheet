@@ -217,6 +217,23 @@ test.group('importer formats', () => {
     assert.equal(renamedPreview.rows[0].label, 'Ada')
   })
 
+  test('buildXlsxTemplate reserves the requested name for the selected sheet', async ({
+    assert,
+  }) => {
+    const importer = defineImporter({
+      columns: { name: { required: true, example: 'Ada' } },
+      sheet: 2,
+      headerOnRow: 3,
+    })
+    const template = await importer.buildXlsxTemplate({ sheetName: ' sheet1 ' })
+    const reader = SimpleSpreadsheetReader.fromBuffer(template.content, { driver: xlsxDriver() })
+    const names = await reader.getSheetNames()
+    assert.equal(names[1], 'sheet1')
+    assert.notEqual(names[0].toLowerCase(), 'sheet1')
+    const preview = await importer.preview(template.content, undefined)
+    assert.equal(preview.rows[0].label, 'Ada')
+  })
+
   test('buildXlsxTemplate can target a third sheet after two preliminary sheets', async ({
     assert,
   }) => {

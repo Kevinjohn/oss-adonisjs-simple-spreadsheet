@@ -1,4 +1,9 @@
-import type { CsvCellInput, TabularEncoder, TabularRowContext } from './types.ts'
+import type {
+  CsvCellInput,
+  SpreadsheetCellStyle,
+  TabularEncoder,
+  TabularRowContext,
+} from './types.ts'
 
 type Rows = ReadonlyArray<{ cells: readonly CsvCellInput[]; context: TabularRowContext }>
 type PreflightRows = (rows: Rows) => void
@@ -10,6 +15,16 @@ export function registerEncoderPreflight(encoder: TabularEncoder, preflight: Pre
   preflightByEncoder.set(encoder, preflight)
 }
 
-export function preflightEncoderRows(encoder: TabularEncoder, rows: Rows): void {
-  preflightByEncoder.get(encoder)?.(rows)
+export function preflightInferredHeader(
+  encoder: TabularEncoder,
+  headers: readonly string[],
+  cells: readonly CsvCellInput[],
+  headerRow: number,
+  headerStyle?: SpreadsheetCellStyle,
+  style?: SpreadsheetCellStyle
+): void {
+  preflightByEncoder.get(encoder)?.([
+    { cells: headers, context: { rowNumber: headerRow, columns: headers, style: headerStyle } },
+    { cells, context: { rowNumber: headerRow + 1, columns: headers, style } },
+  ])
 }

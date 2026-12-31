@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { type Readable, Writable } from 'node:stream'
 import { buffer } from 'node:stream/consumers'
+import { finished } from 'node:stream/promises'
 import { test } from '@japa/runner'
 import { InvalidArgumentsException } from '@adonisjs/core/exceptions'
 import {
@@ -32,6 +33,23 @@ async function part(bytes: Buffer, name: string): Promise<string> {
 }
 
 test.group('xlsx writer', () => {
+  for (const format of [csvDriver, driver]) {
+    test(`toReadable emits no ${format === csvDriver ? 'CSV' : 'XLSX'} bytes when the first keyed row is rejected`, async ({
+      assert,
+    }) => {
+      const stream = SimpleSpreadsheetWriter.toReadable([{ name: '=1+1' }], {
+        driver: format,
+        formulaHandling: 'reject',
+      })
+      let bytes = 0
+      stream.on('data', (chunk) => {
+        bytes += Buffer.byteLength(chunk)
+      })
+      await assert.rejects(() => finished(stream), E_SPREADSHEET_FORMULA)
+      assert.equal(bytes, 0)
+    })
+  }
+
   test('round-trips every cell type through toMemory()', async ({ assert }) => {
     const writer = toMemory()
     const awkward = ' <a> & "b"\r\n\t\u0001 _x0041_ _x005F_ job_x0041\u0001 😀 \uFFFF '

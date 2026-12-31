@@ -234,14 +234,21 @@ async function buildXlsxTemplateFile<TColumns extends Record<string, ColumnDefin
   const { xlsxDriver } = await import('./xlsx.js')
   const keys = Object.keys(schema)
   const examples = keys.map((key) => schema[key]?.example ?? '')
+  const { sanitizeSheetName } = await import('./xlsx/workbook_writer.js')
   const targetName = options.sheetName ?? `Sheet${sheetNumber}`
+  const reserved = sanitizeSheetName(targetName).toLowerCase()
+  function nameForSheet(sheet: number): string {
+    if (sheet === sheetNumber) return targetName
+    // Reuse the selected sheet's default name when the caller chose a placeholder's name.
+    return reserved === `sheet${sheet}` ? `Sheet${sheetNumber}` : `Sheet${sheet}`
+  }
   const writer = SimpleSpreadsheetWriter.toMemory({
     driver: xlsxDriver(),
-    sheetName: sheetNumber === 1 ? targetName : 'Sheet1',
+    sheetName: nameForSheet(1),
     formulaHandling: 'escape',
   })
   for (let sheet = 2; sheet <= sheetNumber; sheet += 1) {
-    await writer.addNewSheet(sheet === sheetNumber ? targetName : `Sheet${sheet}`)
+    await writer.addNewSheet(nameForSheet(sheet))
   }
   for (let row = 1; row < headerOnRow; row += 1) await writer.addRow([])
   await writer.addRow(keys)

@@ -3,7 +3,7 @@ import { Readable, type Writable } from 'node:stream'
 import { InvalidArgumentsException } from '@adonisjs/core/exceptions'
 import { csvDriver } from './csv_driver.ts'
 import { assertValidDelimiter } from './csv_parser.ts'
-import { preflightEncoderRows } from './encoder_preflight.ts'
+import { preflightInferredHeader } from './encoder_preflight.ts'
 import { debug } from './debug.ts'
 import { E_SPREADSHEET_WRITER_STATE } from './errors.ts'
 import { assertValidFormulaHandling } from './formula_protection.ts'
@@ -121,11 +121,14 @@ async function* generateChunks(
     }
 
     const record = row as Record<string, CsvCellInput>
-    if (!headers) {
-      headers = Object.keys(record)
-      if (!noHeaderRow) yield* encode(headers, headerStyle)
+    const inferHeader = !headers && !noHeaderRow
+    headers ??= Object.keys(record)
+    const cells = projectRecord(record, headers)
+    if (inferHeader) {
+      preflightInferredHeader(encoder, headers, cells, rowNumber + 1, headerStyle)
+      yield* encode(headers, headerStyle)
     }
-    yield* encode(headers.map((key) => (Object.hasOwn(record, key) ? record[key] : undefined)))
+    yield* encode(cells)
   }
 
   if (encoder.finish) yield encoder.finish()
@@ -570,16 +573,7 @@ export class SimpleSpreadsheetWriter {
       const cells = projectRecord(record, headers)
       await this.#emit(
         () => {
-          preflightEncoderRows(this.#encoder, [
-            {
-              cells: headers,
-              context: { rowNumber: 1, columns: headers, style: this.#headerStyle },
-            },
-            {
-              cells,
-              context: { rowNumber: 2, columns: headers, style },
-            },
-          ])
+          preflightInferredHeader(this.#encoder, headers, cells, 1, this.#headerStyle, style)
           return this.#encodeHeader(headers)
         },
         () => this.#encodeLine(cells, style)
