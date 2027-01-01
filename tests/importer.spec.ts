@@ -1,3 +1,4 @@
+import { Readable } from 'node:stream'
 import { test } from '@japa/runner'
 import { InvalidArgumentsException } from '@adonisjs/core/exceptions'
 import vine from '@vinejs/vine'
@@ -310,6 +311,86 @@ test.group('CsvImporter & defineImporter', () => {
       E_SPREADSHEET_MALFORMED
     )
     assert.isFalse(nulCommitted)
+  })
+
+  test('rejectExtraCells refuses empty extra cells in preview and apply', async ({ assert }) => {
+    const columns = { name: { required: true }, role: {} }
+    const csv = 'name,role\nDoe, Jane,\n'
+    const sources = [() => csv, () => Readable.from([Buffer.from(csv)])]
+    const importer = defineImporter({ columns, rejectExtraCells: true })
+
+    for (const source of sources) {
+      const lenient = await defineImporter({ columns }).preview(source(), undefined)
+      assert.equal(lenient.counts.create, 1)
+
+      let committed = false
+      const commit = async () => {
+        committed = true
+      }
+      for (const run of [
+        () => importer.preview(source(), undefined),
+        () => importer.apply(source(), undefined, commit),
+      ]) {
+        const error = await run().then(
+          () => null,
+          (reason: unknown) => reason
+        )
+        assert.instanceOf(error, E_SPREADSHEET_MALFORMED)
+        assert.equal((error as InstanceType<typeof E_SPREADSHEET_MALFORMED>).rowNumber, 2)
+        assert.equal(
+          (error as Error).message,
+          'Row 2 has more columns than the header row. Put double quotes around any value that contains ",", and remove any extra "," at the end of the row.'
+        )
+      }
+      assert.isFalse(committed)
+    }
+
+    await assert.rejects(
+      () =>
+        defineImporter({ columns, delimiter: ';', rejectExtraCells: true }).preview(
+          'name;role\nAda;Editor;\n',
+          undefined
+        ),
+      /contains ";", and remove any extra ";"/
+    )
+  })
+
+  test('skipQuotedBlankRows skips quoted blank rows and keeps row numbers and limits', async ({
+    assert,
+  }) => {
+    const options = {
+      columns: { name: { required: true }, role: {} },
+      rejectExtraCells: true,
+      skipQuotedBlankRows: true,
+      limits: { maxRows: 2 },
+    }
+    const importer = defineImporter(options)
+    // The blank rows are wider than the header, and the first holds a line break.
+    const csv = '"","\n",""\n"name","role"\n"Ada","Editor"\n""," ",""\n"Bo","Viewer"\n'
+
+    for (const source of [() => csv, () => Readable.from([Buffer.from(csv)])]) {
+      const preview = await importer.preview(source(), undefined)
+      assert.deepEqual(
+        preview.rows.map(({ rowNumber, label }) => [rowNumber, label]),
+        [
+          [4, 'Ada'],
+          [6, 'Bo'],
+        ]
+      )
+      const names: string[] = []
+      await importer.apply(source(), undefined, async (rows) => {
+        names.push(...rows.map(({ name }) => name))
+      })
+      assert.deepEqual(names, ['Ada', 'Bo'])
+    }
+
+    const withoutSetting = defineImporter({ columns: options.columns })
+    const { totalRows } = await withoutSetting.preview('name,role\n"",""\n', undefined)
+    assert.equal(totalRows, 1)
+    await assert.rejects(
+      () => defineImporter({ ...options, headerOnRow: 1 }).preview(csv, undefined),
+      E_SPREADSHEET_HEADERS
+    )
   })
 
   test('emits delimiter-aware semicolon hint in mapHeaders and CsvImporter only when delimiter is comma', async ({

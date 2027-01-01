@@ -13,6 +13,7 @@ As an application developer, I want to explain which rows are usable so that the
 
 - Define `columns` with optional `aliases`, `required`, `example` and `formulaHandling`. Required means a header must be present. `mapHeaders` normalizes aliases, ignores unknown names and rejects duplicate mappings, missing required names or no matches.
 - `formats` defaults to CSV and XLSX. Byte input is detected by content. Strings are CSV. A custom `driver` excludes `formats`. Optional `sheet` is a name or one-based position for workbook input. Apply [source limits](REFERENCE.md#sources-and-bounds) and optional `headerOnRow`.
+- For built-in CSV, `rejectExtraCells` refuses rows wider than the header even when the extra cells are empty, and `skipQuotedBlankRows` skips blank rows whose cells are quoted. Both default to off.
 - `labelFor(raw)` can replace the default first-column label. Missing optional columns supply empty strings. Formula rejection and recognized validation errors mark the row as an error. Use either `rowValidator.validate(raw)` or `validateRow(raw, rowNumber)`. Without either, raw values continue. Unexpected exceptions abort.
 - Optional `classify(validated, context, rowNumber)` returns create, skip or error with the corresponding value or reason. Default is create. A thrown classification error aborts the preview. The preview returns totals, counts, ignored headers and row numbers, labels, outcomes and reasons. It does not call the persistence callback.
 

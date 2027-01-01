@@ -43,6 +43,25 @@ Anything that is not a workbook is read as CSV, so an image or a PDF fails with 
 error; use `extnames` on the upload to refuse those first. The [`.xlsx` guide](xlsx.md) covers uploads,
 sheets, dates and formulas.
 
+## Strict CSV rows
+
+Two CSV settings are off by default. They do not affect `.xlsx` files or a custom `driver`.
+
+```ts
+const strict = defineImporter({
+  columns: { name: { required: true }, role: {} },
+  rejectExtraCells: true,
+  skipQuotedBlankRows: true,
+})
+```
+
+- `rejectExtraCells` refuses any row with more cells than the header. By default a row is refused only
+  when an extra cell has a value, which lets `Doe, Jane,` import as the name `Doe` with the role `Jane`.
+  The `E_SPREADSHEET_MALFORMED` message gives the row number and how to fix the row. Spreadsheet
+  programs often write empty cells at the end of a row, and this setting refuses those rows too.
+- `skipQuotedBlankRows` skips rows such as `"",""`, above the header as well as below it. By default
+  only unquoted blank rows are skipped.
+
 ## Preamble rows, encoding and starter templates
 
 Set `headerOnRow` (1-based physical row number) when uploaded reports contain title or metadata lines
