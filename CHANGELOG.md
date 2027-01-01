@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.4 - 2027-01-01
+
 ### Added
 
 - `rejectExtraCells` on `defineImporter()` refuses a CSV row with more cells than the header, even when the extra cells are empty. `skipQuotedBlankRows` skips CSV rows whose cells are all blank, even when they are quoted. Both are off by default.
