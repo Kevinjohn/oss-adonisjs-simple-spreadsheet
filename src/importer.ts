@@ -5,6 +5,7 @@ import {
   assertValidEncoding,
   assertValidHeaderOnRow,
   assertPreambleWithinLimits,
+  parseCsvChunks,
   resolveSpreadsheetLimits,
 } from './csv_parser.ts'
 import { SimpleSpreadsheetWriter } from './csv_writer.ts'
@@ -359,7 +360,8 @@ export class CsvImporter<
   }
 
   async #evaluate(source: CsvSourceInput, context: TContext) {
-    const { driver, sheet, headerOnRow, delimiter, encoding, limits } = this.#definition
+    const { driver, sheet, headerOnRow, delimiter, encoding, limits, skipQuotedBlankRows } =
+      this.#definition
     const options = {
       sheet,
       headerOnRow,
@@ -370,7 +372,13 @@ export class CsvImporter<
     }
     if (driver) return this.#evaluateRecords(driver.read(source, options), context, false)
     return withDetectedFormat(source, this.#formats, (detected, content) =>
-      this.#evaluateRecords(detected.read(content, options), context, detected === csvDriver)
+      detected === csvDriver
+        ? this.#evaluateRecords(
+            parseCsvChunks(content, { ...options, skipQuotedBlankRows }),
+            context,
+            true
+          )
+        : this.#evaluateRecords(detected.read(content, options), context, false)
     )
   }
 
@@ -413,6 +421,13 @@ export class CsvImporter<
       }
 
       if (record.cells.length > headerCount) {
+        if (isCsv && this.#definition.rejectExtraCells) {
+          const delimiter = JSON.stringify(this.#definition.delimiter ?? ',')
+          throw new E_SPREADSHEET_MALFORMED(
+            `Row ${record.rowNumber} has more columns than the header row. Put double quotes around any value that contains ${delimiter}, and remove any extra ${delimiter} at the end of the row.`,
+            { rowNumber: record.rowNumber }
+          )
+        }
         const extraHasValue = record.cells.slice(headerCount).some((cell) => cell.trim().length > 0)
         if (extraHasValue) {
           throw new E_SPREADSHEET_MALFORMED(

@@ -93,6 +93,16 @@ test.group('importer formats', () => {
     await assert.rejects(() => missing.preview(xlsx, undefined))
   })
 
+  test('rejectExtraCells leaves workbooks alone', async ({ assert }) => {
+    const workbook = buildWorkbook({
+      rows: `<row>${text('A1', 'name')}</row><row>${text('A2', 'Ada')}${text('B2', ' ')}</row>`,
+    })
+    const importer = defineImporter({ columns, rejectExtraCells: true })
+    const { counts } = await importer.preview(workbook, undefined)
+    assert.equal(counts.create, 1)
+    await assert.rejects(() => importer.preview('name\nAda, \n', undefined))
+  })
+
   test('advises on semicolons for CSV only', async ({ assert }) => {
     const workbook = buildWorkbook({ rows: `<row>${text('A1', 'Name;Total')}</row>` })
     const fromCsv = await labels('Name;Total\n').catch((error) => error)

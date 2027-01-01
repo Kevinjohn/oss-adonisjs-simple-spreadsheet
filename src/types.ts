@@ -382,6 +382,16 @@ export interface ImporterBaseOptions<TColumns extends Record<string, ColumnDefin
    * or `'utf-16le'`). Ignored for `.xlsx` files. Defaults to `'utf-8'`.
    */
   encoding?: string
+  /**
+   * Built-in CSV only. Refuse every row with more cells than the header, even when the extra cells
+   * are empty. Defaults to `false`, which accepts empty extra cells.
+   */
+  rejectExtraCells?: boolean
+  /**
+   * Built-in CSV only. Skip rows whose cells are all empty or whitespace even when they are quoted,
+   * as unquoted blank rows always are. Defaults to `false`.
+   */
+  skipQuotedBlankRows?: boolean
   /** Resource bounds enforced during parsing. */
   limits?: SpreadsheetLimits
   /** Default formula handling for mapped text cells. Defaults to `'reject'`. */
@@ -420,6 +430,16 @@ export interface ImporterDefinition<
    * or `'utf-16le'`). Ignored for `.xlsx` files. Defaults to `'utf-8'`.
    */
   encoding?: string
+  /**
+   * Built-in CSV only. Refuse every row with more cells than the header, even when the extra cells
+   * are empty. Defaults to `false`, which accepts empty extra cells.
+   */
+  rejectExtraCells?: boolean
+  /**
+   * Built-in CSV only. Skip rows whose cells are all empty or whitespace even when they are quoted,
+   * as unquoted blank rows always are. Defaults to `false`.
+   */
+  skipQuotedBlankRows?: boolean
   /** Resource bounds enforced during parsing. */
   limits?: SpreadsheetLimits
   /** Default formula handling for mapped text cells. Defaults to `'reject'`. */

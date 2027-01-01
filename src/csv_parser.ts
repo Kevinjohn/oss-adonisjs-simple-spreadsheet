@@ -114,9 +114,9 @@ export function assertValidDelimiter(delimiter: string): void {
   }
 }
 
-function isBlankUnquotedRow(cells: readonly string[], hadQuotes: boolean): boolean {
-  if (hadQuotes) return false
-  return cells.every((cell) => cell.trim().length === 0)
+/** Parser options that only `CsvImporter` sets. */
+interface ImporterParserOptions extends CsvParserOptions {
+  skipQuotedBlankRows?: boolean
 }
 
 /**
@@ -130,6 +130,7 @@ class CsvStateMachine {
   readonly #countFirstRowAsHeader: boolean
   readonly #headerOnRow: number | undefined
   readonly #preserveEmptyRows: boolean
+  readonly #skipQuotedBlankRows: boolean
   readonly #decoder: InstanceType<typeof TextDecoder>
 
   #totalBytes = 0
@@ -148,7 +149,7 @@ class CsvStateMachine {
   #line = 1
   #recordStartLine = 1
 
-  constructor(options: CsvParserOptions = {}) {
+  constructor(options: ImporterParserOptions = {}) {
     this.#delimiter = options.delimiter ?? ','
     assertValidDelimiter(this.#delimiter)
     this.#encoding = options.encoding ?? 'utf-8'
@@ -157,6 +158,7 @@ class CsvStateMachine {
     this.#limits = resolveSpreadsheetLimits(options.limits)
     this.#countFirstRowAsHeader = options.countFirstRowAsHeader ?? true
     this.#preserveEmptyRows = options.preserveEmptyRows ?? false
+    this.#skipQuotedBlankRows = options.skipQuotedBlankRows ?? false
     if (options.headerOnRow !== undefined) {
       this.#headerOnRow = assertValidHeaderOnRow(options.headerOnRow)
       assertPreambleWithinLimits(this.#headerOnRow, this.#limits)
@@ -188,7 +190,8 @@ class CsvStateMachine {
     this.#cells = []
     this.#rowHadQuotes = false
 
-    if (!this.#preserveEmptyRows && isBlankUnquotedRow(current, hadQuotes)) return null
+    const canSkip = !this.#preserveEmptyRows && (!hadQuotes || this.#skipQuotedBlankRows)
+    if (canSkip && current.every((cell) => cell.trim().length === 0)) return null
 
     if (this.#headerOnRow !== undefined && this.#recordStartLine < this.#headerOnRow) {
       return null
@@ -389,7 +392,7 @@ class CsvStateMachine {
 /** Internal streaming CSV record generator used by `SimpleSpreadsheetReader` and `CsvImporter`. */
 export async function* parseCsvChunks(
   source: AsyncIterable<string | Uint8Array>,
-  options: CsvParserOptions = {}
+  options: ImporterParserOptions = {}
 ): AsyncGenerator<RawCsvRecord> {
   const parser = new CsvStateMachine(options)
   for await (const chunk of source) {
